@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+
+# 运行时数据（服务器自动创建，fail-open 空榜单）
+leaderboard.json
+
+# 生成管线工作状态与中间产物（可由 tools/ 管线重新生成）
+tools/.fp_picks.json
+tools/.*.json
+tools/_*.txt
+tools/_rear_blob_backup/
+tools/_browser_shots/
+tools/_*.png
+web/game.topview.bak.js
+assets/raw/
+assets/raw_fp/
+assets/raw_fp2/
+assets/raw_scenery/
+
+# 系统杂项
+.DS_Store
+Thumbs.db

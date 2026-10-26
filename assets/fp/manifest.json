@@ -1,0 +1,66 @@
+{
+  "cars": [
+    {
+      "key": "car_blue",
+      "file": "car_rear_blue.png"
+    },
+    {
+      "key": "car_green",
+      "file": "car_rear_green.png"
+    },
+    {
+      "key": "car_orange",
+      "file": "car_rear_orange.png"
+    },
+    {
+      "key": "car_purple",
+      "file": "car_rear_purple.png"
+    },
+    {
+      "key": "car_red",
+      "file": "car_rear_red.png"
+    },
+    {
+      "key": "car_yellow",
+      "file": "car_rear_yellow.png"
+    }
+  ],
+  "scenery": [
+    {
+      "type": "bush",
+      "file": "bush_side_1.png"
+    },
+    {
+      "type": "bush",
+      "file": "bush_side_2.png"
+    },
+    {
+      "type": "bush",
+      "file": "bush_side_3.png"
+    },
+    {
+      "type": "rock",
+      "file": "rock_side_1.png"
+    },
+    {
+      "type": "rock",
+      "file": "rock_side_2.png"
+    },
+    {
+      "type": "rock",
+      "file": "rock_side_3.png"
+    },
+    {
+      "type": "tree",
+      "file": "tree_side_1.png"
+    },
+    {
+      "type": "tree",
+      "file": "tree_side_2.png"
+    },
+    {
+      "type": "tree",
+      "file": "tree_side_3.png"
+    }
+  ]
+}

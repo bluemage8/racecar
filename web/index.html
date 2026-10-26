@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>极速狂飙 · 网页赛车</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="game-root">
+  <canvas id="game-canvas"></canvas>
+
+  <!-- ═══════════ 比赛 HUD（比赛进行时显示） ═══════════ -->
+  <div id="hud" class="hidden">
+    <div id="hud-top">
+      <div class="hud-box"><span class="hud-label">圈数</span><span id="hud-lap" class="hud-val">1/3</span></div>
+      <div class="hud-box"><span class="hud-label">名次</span><span id="hud-pos" class="hud-val">6</span></div>
+      <div class="hud-box"><span class="hud-label">本圈</span><span id="hud-time" class="hud-val mono">0:00.00</span></div>
+      <div class="hud-box"><span class="hud-label">总时</span><span id="hud-total" class="hud-val mono">0:00.00</span></div>
+      <div class="hud-box"><span class="hud-label">最快圈</span><span id="hud-best" class="hud-val mono">--:--.--</span></div>
+    </div>
+    <div id="hud-speed"><span id="speed-num">0</span><span class="unit">km/h</span></div>
+    <canvas id="minimap" width="210" height="150"></canvas>
+    <div id="wrong-way" class="flash-warn hidden">⚠ 逆行！</div>
+    <div id="off-track-hint" class="flash-warn hidden">驶出赛道 · 减速！</div>
+    <div id="countdown" class="hidden">3</div>
+    <div id="lap-flash" class="hidden">第 2 圈</div>
+  </div>
+
+  <!-- 触屏虚拟按键（仅触屏设备显示） -->
+  <div id="touch-controls" class="hidden">
+    <div class="tc-group tc-left">
+      <button id="tc-left" class="tc-btn">◀</button>
+      <button id="tc-right" class="tc-btn">▶</button>
+    </div>
+    <div class="tc-group tc-right">
+      <button id="tc-brake" class="tc-btn">刹</button>
+      <button id="tc-gas" class="tc-btn big">油门</button>
+    </div>
+  </div>
+
+  <!-- ═══════════ 标题屏 ═══════════ -->
+  <div id="screen-title" class="screen">
+    <div class="title-hero"><img src="/assets/title.png" alt="极速狂飙"></div>
+    <div class="title-panel">
+      <h1>极速狂飙</h1>
+      <p class="sub">CIRCUIT SPRINT · 第一视角三圈竞速</p>
+      <button id="btn-start" class="btn big">开始比赛</button>
+      <button id="btn-board-title" class="btn ghost">排行榜</button>
+      <div class="help">
+        <p><b>↑/W</b> 油门 · <b>↓/S</b> 刹车 · <b>←→/AD</b> 转向 · <b>空格</b> 手刹（急弯漂移）</p>
+        <p><b>R</b> 回正车身 · <b>P</b> 暂停 · <b>M</b> 静音 · 出弯松油门防外甩</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════ 选车屏 ═══════════ -->
+  <div id="screen-select" class="screen hidden">
+    <h2>选择赛道</h2>
+    <div id="track-grid"></div>
+    <h2 class="sub-title">选择你的座驾</h2>
+    <div id="car-grid"></div>
+    <div class="select-row">
+      <label>车手昵称 <input id="name-input" maxlength="20" placeholder="无名车手"></label>
+      <label>对手强度
+        <select id="difficulty">
+          <option value="easy">悠闲兜风</option>
+          <option value="normal" selected>旗鼓相当</option>
+          <option value="hard">贴身缠斗</option>
+        </select>
+      </label>
+    </div>
+    <div class="select-actions">
+      <button id="btn-race" class="btn big">进入赛道</button>
+      <button id="btn-back-title" class="btn ghost">返回</button>
+    </div>
+  </div>
+
+  <!-- ═══════════ 结算屏 ═══════════ -->
+  <div id="screen-results" class="screen hidden">
+    <h2 id="results-title">比赛结束</h2>
+    <div id="results-table"></div>
+    <div class="select-actions">
+      <button id="btn-again" class="btn big">再来一局</button>
+      <button id="btn-garage" class="btn ghost">换车</button>
+      <button id="btn-menu" class="btn ghost">主菜单</button>
+    </div>
+  </div>
+
+  <!-- ═══════════ 排行榜屏 ═══════════ -->
+  <div id="screen-board" class="screen hidden">
+    <h2>🏆 排行榜</h2>
+    <div id="board-list">加载中…</div>
+    <div class="select-actions">
+      <button id="btn-board-back" class="btn ghost">返回</button>
+    </div>
+  </div>
+
+  <!-- ═══════════ 暂停遮罩 ═══════════ -->
+  <div id="screen-pause" class="screen trans hidden">
+    <h2>已暂停</h2>
+    <p class="dim">按 <b>P</b> 继续 · 按 <b>R</b> 回到赛道 · 按 <b>M</b> 静音</p>
+  </div>
+
+  <div id="toast" class="hidden"></div>
+  <div id="debug-overlay" class="hidden mono"></div>
+</div>
+<script src="game.js"></script>
+</body>
+</html>
