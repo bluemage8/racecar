@@ -1,18 +1,19 @@
 /* game.js - 极速狂飙：第一视角三圈竞速网页赛车。
  *
- * 零依赖 Canvas 2D 实现，与 server.py（默认 8765）配合使用。渲染为经典伪 3D 场景（OutRun 风格）：段式赛道 + 透视投影 + 路边 billboard。
+ * three.js 真 3D 渲染（web/lib/three.min.js r128 自托管），与 server.py（默认 8765）配合使用。
+ * 赛道几何由手绘折线（mapWP）生成真实 3D 中心线，小地图 = 几何投影（渲染形状与地图一致）。
  * 结构（分节）：
  * 1. 常量与配置
- * 2. 数据/随机工具   3. 赛道 SegmentTrack（段式 + 弯道 + 坡度）
+ * 2. 数据/随机工具   3. 赛道 SegmentTrack（mapWP → 平滑闭合几何 + 每段弯度）
  * 4. 车辆（玩家 lane 物理 + AI 车） 5. AI 驾驶（限速 + 变道避让）
  * 6. 音效 AudioFX（WebAudio 程序化） 7. 输入（键盘 + 触屏）
  * 8. 素材加载（车尾/侧视装饰 + 程序化兜底）
- * 9. 伪 3D 渲染（天空/远山/路面/精灵/驾驶舱）+ 小地图
- * 10. 屏幕速度线
+ * 9. three.js 真 3D 渲染（天空/远山/路面网格/billboard 精灵/相机跟随）+ 小地图
+ * 10. 屏幕速度线（2D 覆盖层）
  * 11. 比赛控制 Race   12. HUD / 屏幕 / 排行榜
  * 13. 主循环与启动。
  *
- * 纯逻辑类（SegmentTrack/PlayerCar/AICar/Race）不触碰 DOM，文件导出给 node 测试。
+ * 纯逻辑类（SegmentTrack/PlayerCar/AICar/Race）不触碰 DOM/THREE，文件导出给 node 测试。
  */
 'use strict';
 
@@ -41,10 +42,6 @@ const OFF_ROAD_DECEL = 9000;   // 出路面减速
 const OFF_ROAD_LIMIT = 5500;   // 出路面后的速度上限（草地阻力）
 const STEER_RATE = 2.2;        // 横向转向速率（×速度比例）
 const CAR_WORLD_W = 1150;      // AI 车 billboard 世界宽（≈0.52 半路宽，供碰撞/避让参照）
-// ?nosprites：诊断开关，隐藏全部精灵（树/AI 车）——定位渲染问题用。
-// 必须在模块级声明：renderFrame（模块级函数）里引用，声明在 init() 内会
-// ReferenceError（实测每帧 NOSPRITES is not defined 后精灵/驾驶舱/HUD 全停）。
-const NOSPRITES = (typeof location !== 'undefined') && new URLSearchParams(location.search).has('nosprites');
 
 // ─── 车型注册表：6 辆车各有极速/加速/抓地三项风格差异（沿用俯视版数值） ───
 const CAR_DEFS = [
@@ -217,107 +214,164 @@ function easeIn(a, b, p) { return a + (b - a) * Math.pow(p, 2); }
 function easeOut(a, b, p) { return a + (b - a) * (1 - Math.pow(1 - p, 2)); }
 function easeInOut(a, b, p) { return a + (b - a) * (-Math.cos(p * Math.PI) / 2 + 0.5); }
 
+/* ─── 中心线几何工具：手绘折线 → 平滑闭合 3D 赛道 ─── */
+
+/** 闭环 Catmull-Rom 加密（每跨 K 点）。*/
+function _catmullDense(WP, K) {
+  const m = WP.length;
+  const cr = (a, b, c, d, t) => {
+    const t2 = t * t, t3 = t2 * t;
+    return 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+  };
+  const dense = [];
+  for (let i = 0; i < m; i++) {
+    const p0 = WP[(i - 1 + m) % m], p1 = WP[i], p2 = WP[(i + 1) % m], p3 = WP[(i + 2) % m];
+    for (let k = 0; k < K; k++) {
+      const t = k / K;
+      dense.push({ x: cr(p0[0], p1[0], p2[0], p3[0], t), z: cr(p0[1], p1[1], p2[1], p3[1], t) });
+    }
+  }
+  return dense;
+}
+
+/** 闭环拉普拉斯平滑（±w 邻域Stencil均值，原地）。手绘折线的急尖角弯半径
+ * 小于可驾驶下限，逐遍开弯直到最急弯曲率达标。*/
+function _smoothClosed(dense, w, alpha) {
+  const n = dense.length;
+  const src = dense.map(p => ({ x: p.x, z: p.z }));
+  for (let i = 0; i < n; i++) {
+    let sx = 0, sz = 0;
+    for (let k = -w; k <= w; k++) {
+      const q = src[(i + k + n) % n];
+      sx += q.x; sz += q.z;
+    }
+    const cnt = 2 * w + 1;
+    dense[i].x = src[i].x * (1 - alpha) + (sx / cnt) * alpha;
+    dense[i].z = src[i].z * (1 - alpha) + (sz / cnt) * alpha;
+  }
+}
+
+/** 闭环折线总弧长。*/
+function _arcClosed(pts) {
+  let s = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    s += Math.hypot(b.x - a.x, b.z - a.z);
+  }
+  return s;
+}
+
+/** 按弧长均匀重采样闭环折线为 N+1 点（pts[N]=pts[0]，精确闭合）。*/
+function _resampleClosed(dense, N) {
+  const dn = dense.length;
+  const cum = new Float64Array(dn + 1);
+  for (let i = 0; i < dn; i++) {
+    const a = dense[i], b = dense[(i + 1) % dn];
+    cum[i + 1] = cum[i] + Math.hypot(b.x - a.x, b.z - a.z);
+  }
+  const total = cum[dn];
+  const pts = [];
+  let j = 0;
+  for (let i = 0; i < N; i++) {
+    const target = (i / N) * total;
+    while (j < dn - 1 && cum[j + 1] < target) j++;
+    const segLen = (cum[j + 1] - cum[j]) || 1;
+    const f = (target - cum[j]) / segLen;
+    const a = dense[j], b = dense[(j + 1) % dn];
+    pts.push({ x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f, h: 0 });
+  }
+  pts.push({ x: pts[0].x, z: pts[0].z, h: 0 });
+  return pts;
+}
+
+/** 边界朝向（中心差分）+ 每段 curve（Δ朝向/DTHETA，与配方时代同口径）。*/
+function _headingsAndCurves(pts, N) {
+  const wrapA = a => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
+  const HB = new Float64Array(N + 1);
+  for (let i = 0; i <= N; i++) {
+    const a = pts[(i - 1 + N) % N], b = pts[(i + 1) % N];
+    HB[i] = Math.atan2(b.z - a.z, b.x - a.x);
+  }
+  for (let i = 0; i <= N; i++) pts[i].h = HB[i];
+  const curves = new Float64Array(N);
+  for (let i = 0; i < N; i++) curves[i] = wrapA(HB[(i + 1) % N] - HB[i]) / DTHETA;
+  return curves;
+}
+
+/**
+ * 手绘折线 → 真 3D 中心线：
+ * 1. Catmull-Rom 闭环加密 → 2. 无条件 3 遍平滑去样条微弯 →
+ * 3. 自适应开弯（最急弯 curve ≤ 7，急弯下限与配方时代一致）→
+ * 4. 缩放到 targetN×SEG_LEN（保持各赛道长度/段数与配方时代一致，圈速可比）。
+ */
+function buildCenterline(mapWP, targetN) {
+  const dense = _catmullDense(mapWP, 24);
+  for (let i = 0; i < 3; i++) _smoothClosed(dense, 6, 0.5);
+  let pts = _resampleClosed(dense, targetN);
+  let curves = _headingsAndCurves(pts, targetN);
+  let maxC = 0;
+  for (let i = 0; i < targetN; i++) maxC = Math.max(maxC, Math.abs(curves[i]));
+  for (let iter = 0; iter < 30 && maxC > 7.0; iter++) {
+    _smoothClosed(dense, 6, 0.5);
+    pts = _resampleClosed(dense, targetN);
+    curves = _headingsAndCurves(pts, targetN);
+    maxC = 0;
+    for (let i = 0; i < targetN; i++) maxC = Math.max(maxC, Math.abs(curves[i]));
+  }
+  // 世界缩放：总弧长 = targetN × SEG_LEN
+  const s = (targetN * SEG_LEN) / _arcClosed(dense);
+  for (const p of pts) { p.x *= s; p.z *= s; }
+  return { pts, curves, maxCurve: maxC };
+}
+
 class SegmentTrack {
   constructor(recipe, mapWP) {
     this.mapWP = mapWP || TRACKS[0].mapWP;   // 缺省用第一条赛道的（兼容旧调用/测试）
-    this.segments = [];
-    this.lastY = 0;
+    // 目标段数按配方累计（straight len / curve enter+hold+leave）——
+    // 几何形状改由 mapWP 生成，但各赛道段数/总长与配方时代保持一致
+    let targetN = 0;
     for (const r of recipe) {
-      if (r.cmd === 'straight') this.addRoad(r.len, 0, 0, 0, r.y);   // 直道恰好 len 段：curve=0，y 渐变过渡
-      else this.addRoad(r.enter, r.hold, r.leave, r.curve, r.y);
+      targetN += r.cmd === 'straight' ? r.len : r.enter + r.hold + r.leave;
     }
-    this.n = this.segments.length;
-    this.length = this.n * SEG_LEN;
-    // 高度校平：若配方 y 不归零，末尾斜坡拉回 0（保险，正常配方已闭合）
-    if (Math.abs(this.lastY) > 1) {
-      const fix = Math.ceil(Math.abs(this.lastY) / 8);
-      this.addRoad(fix, fix, fix, 0, -this.lastY);
-      this.n = this.segments.length;
-      this.length = this.n * SEG_LEN;
+    this.lastY = 0;
+    const geo = buildCenterline(this.mapWP, targetN);
+    this.pts = geo.pts;                      // N+1 边界点 {x, z, h}（世界坐标，闭合）
+    this.segments = [];
+    for (let i = 0; i < targetN; i++) {
+      this.segments.push({
+        index: i,
+        curve: geo.curves[i],
+        p1: { world: { x: 0, y: 0, z: i * SEG_LEN }, camera: {}, screen: {} },
+        p2: { world: { x: 0, y: 0, z: (i + 1) * SEG_LEN }, camera: {}, screen: {} },
+        sprites: [],
+        cars: [],
+        mapX: geo.pts[i].x,   // 小地图 2D 坐标 = 真实几何投影（渲染形状与地图一致）
+        mapY: geo.pts[i].z,
+      });
     }
-    this.buildMap2D();       // 小地图用 2D 平面坐标（手绘闭合电路）
+    this.n = targetN;
+    this.length = targetN * SEG_LEN;
+    this.closeGap = 0;   // 闭合 by construction（重采样首尾相接）
   }
 
-  /** 加一段路：enter/hold/leave 三相（渐入弯-保持-渐出弯），curve 为全段峰值，y 为高度增量。*/
-  addRoad(enter, hold, leave, curve, y) {
-    const startY = this.lastY;
-    const endY = startY + y * SEG_LEN;
-    const total = enter + hold + leave;
-    for (let i = 0; i < enter; i++) {
-      this._addSeg(easeIn(0, curve, i / enter), easeInOut(startY, endY, i / total));
-    }
-    for (let i = 0; i < hold; i++) {
-      this._addSeg(curve, easeInOut(startY, endY, (enter + i) / total));
-    }
-    for (let i = 0; i < leave; i++) {
-      this._addSeg(easeInOut(curve, 0, i / leave), easeInOut(startY, endY, (enter + hold + i) / total));
-    }
-    this.lastY = endY;
-  }
-
-  _addSeg(curve, y) {
-    const n = this.segments.length;
-    this.segments.push({
-      index: n,
-      curve,
-      p1: { world: { x: 0, y: this.lastY, z: n * SEG_LEN }, camera: {}, screen: {} },
-      p2: { world: { x: 0, y, z: (n + 1) * SEG_LEN }, camera: {}, screen: {} },
-      sprites: [],
-      cars: [],
-      clip: 0,
-      looped: false,
-      fog: 1,
-      // 小地图 2D 坐标（buildMap2D 填充）
-      mapX: 0, mapY: 0,
-    });
-    // p2.world.y 存的是下一节点高度——渲染两遍各取 p1/p2
-    this.segments[n].p2.world.y = y;
-  }
-
-  /** 小地图 2D 形状：手绘闭合电路折线。伪 3D 的 curve 值只编码屏幕空间弯曲（Σ≈217 单位≈95°朝向），不编码真
-   * 2D 形状——实测按 curve 积分出的是马蹄形，λ 扫描也救不回来（配方各段
-   * 转弯分布 ±203/-200/±153... 在任何 λ 下都出不了合理闭环）。因此手绘
-   * 布局（与配方各段里程比例近似匹配），Catmull-Rom 闭环样条平滑，
-   * 按弧长均匀重采样到每段，闭合 by construction。*/
-  buildMap2D() {
-    // 各赛道自带手绘闭合折线（this.mapWP，逆时针，首尾不重复起点），
-    // Catmull-Rom 闭环样条平滑后按弧长均匀重采样到每段，闭合 by construction
-    const WP = this.mapWP;
-    const m = WP.length;
-    // Catmull-Rom 闭环样条：每段加密采样 K 点
-    const K = 24;
-    const cr = (a, b, c, d, t) => {
-      const t2 = t * t, t3 = t2 * t;
-      return 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
-    };
-    const dense = [];
-    for (let i = 0; i < m; i++) {
-      const p0 = WP[(i - 1 + m) % m], p1 = WP[i], p2 = WP[(i + 1) % m], p3 = WP[(i + 2) % m];
-      for (let k = 0; k < K; k++) {
-        const t = k / K;
-        dense.push([cr(p0[0], p1[0], p2[0], p3[0], t), cr(p0[1], p1[1], p2[1], p3[1], t)]);
-      }
-    }
-    // 累计弧长（首尾相接）
-    const dn = dense.length;
-    const cum = new Float64Array(dn + 1);
-    for (let i = 0; i < dn; i++) {
-      const a = dense[i], b = dense[(i + 1) % dn];
-      cum[i + 1] = cum[i] + Math.hypot(b[0] - a[0], b[1] - a[1]);
-    }
-    const total = cum[dn];
-    // 按弧长均匀重采样到 track.n 点（j 单调推进，O(n)）
-    let j = 0;
-    for (let i = 0; i < this.n; i++) {
-      const target = (i / this.n) * total;
-      while (j < dn - 1 && cum[j + 1] < target) j++;
-      const segLen = (cum[j + 1] - cum[j]) || 1;
-      const f = (target - cum[j]) / segLen;
-      const a = dense[j], b = dense[(j + 1) % dn];
-      this.segments[i].mapX = a[0] + (b[0] - a[0]) * f;
-      this.segments[i].mapY = a[1] + (b[1] - a[1]) * f;
-    }
-    this.closeGap = 0;   // 闭合 by construction（手绘折线首尾相接）
+  /**
+   * 沿路位置 + 横向偏移 → 世界坐标（供 3D 渲染：相机/精灵摆放）。
+   * laneX 单位 = 路半宽（±1 路缘），与 playerX/AI offset 同口径。
+   */
+  worldAt(z, laneX) {
+    const L = this.length;
+    z = ((z % L) + L) % L;
+    const i = Math.floor(z / SEG_LEN) % this.n;
+    const f = (z - i * SEG_LEN) / SEG_LEN;
+    const a = this.pts[i], b = this.pts[i + 1];
+    const x = a.x + (b.x - a.x) * f;
+    const zz = a.z + (b.z - a.z) * f;
+    let dh = b.h - a.h;
+    while (dh > Math.PI) dh -= 2 * Math.PI;
+    while (dh < -Math.PI) dh += 2 * Math.PI;
+    const h = a.h + dh * f;
+    const rx = -Math.sin(h), rz = Math.cos(h);   // 行进方向右手侧
+    return { x: x + rx * laneX * ROAD_WIDTH, z: zz + rz * laneX * ROAD_WIDTH, h, rx, rz };
   }
 
   findSegment(z) {
@@ -730,17 +784,300 @@ async function loadAssets() {
   return { cars, rear, title, scenery };
 }
 
-/* ══════════════════════════ 9. 伪 3D 渲染 ══════════════════════════ */
+/* ══════════════════════════ 9. three.js 真 3D 渲染 ══════════════════════════ */
 
-/** 世界坐标 → 屏幕坐标（透视投影，结果写入 p.camera / p.screen）。*/
-function project(p, camX, camY, camZ, width, height) {
-  p.camera.x = (p.world.x || 0) - camX;
-  p.camera.y = (p.world.y || 0) - camY;
-  p.camera.z = (p.world.z || 0) - camZ;
-  p.screen.scale = CAMERA_DEPTH / p.camera.z;
-  p.screen.x = Math.round(width / 2 + p.screen.scale * p.camera.x * width / 2);
-  p.screen.y = Math.round(height / 2 - p.screen.scale * p.camera.y * height / 2);
-  p.screen.w = Math.round(p.screen.scale * ROAD_WIDTH * width / 2);
+// 黄昏配色（沿用伪 3D 版 renderSky/renderSegment 的调色板，视觉延续）
+const SKY_FOG_RGB = [199, 138, 75];   // 雾色/地平线暖色 #c78a4b（与旧 fogColor 混合目标一致）
+const SKY_MID_RGB = [39, 68, 110];    // 天空中层 #27446e
+const SKY_ZENITH_RGB = [14, 26, 51];  // 天顶 #0e1a33
+const GRASS_COLOR = 0x3a7430;
+// 路面分层 y（避免深度冲突，间隔对 2200 半宽尺度不可见）
+const Y_ROAD = 0, Y_RUMBLE = 3, Y_DASH = 6, Y_START = 9, Y_SHADOW = 12, Y_GRASS = -8;
+
+/** 已加载 Image/canvas → THREE 贴图（WeakMap 缓存，跨场次复用不 dispose）。
+ * NPOT 尺寸（车尾 512×280-330）不能 mipmap，minFilter 必须线性。*/
+const _texCache = new WeakMap();
+function threeTex(img) {
+  let t = _texCache.get(img);
+  if (!t) {
+    t = new THREE.Texture(img);
+    t.needsUpdate = true;
+    t.minFilter = THREE.LinearFilter;
+    t.generateMipmaps = false;
+    _texCache.set(img, t);
+  }
+  return t;
+}
+
+function _rgbToUnit(c) { return [c[0] / 255, c[1] / 255, c[2] / 255]; }
+function _mixUnit(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }
+
+/**
+ * three.js 渲染器：真透视相机 + 静态赛道网格 + billboard 精灵。
+ * 场景每场比赛重建（buildScene 静态世界 → buildCars AI 车精灵 →
+ * updateFrame 每帧跟随）。全部 MeshBasicMaterial（无光照，街机平涂风），
+ * 距离雾与地平线暖色一致，远景无缝融入天色。
+ */
+class Renderer3D {
+  constructor(canvas) {
+    this.ok = false;
+    try {
+      this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+      this.ok = true;
+    } catch (e) { this.err = e; return; }   // WebGL 不可用 → 调用方兜底提示
+    this.camera = new THREE.PerspectiveCamera(72, 1, 300, 130000);
+    this.scene = null;
+    this.horizon = null;      // 天空穹顶/太阳/远山组（跟随相机 x/z，无限远错觉）
+    this.carSprites = [];
+    this.carShadows = [];
+    this._fov = 72;
+  }
+
+  resize(w, h, dpr) {
+    if (!this.ok) return;
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  /** 每场比赛重建静态世界（天空/远山/草地/路面/路缘/车道线/装饰精灵）。*/
+  buildScene(track, assets) {
+    this.disposeScene();
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(SKY_FOG_RGB[0], SKY_FOG_RGB[1], SKY_FOG_RGB[2]);
+    scene.fog = new THREE.Fog(new THREE.Color(SKY_FOG_RGB[0], SKY_FOG_RGB[1], SKY_FOG_RGB[2]), 5000, 42000);
+    this.scene = scene;
+
+    // ── 天空穹顶 + 太阳 + 远山（地平线组，跟随相机平移） ──
+    const horizon = new THREE.Group();
+    this.horizon = horizon;
+    scene.add(horizon);
+
+    const skyGeo = new THREE.SphereGeometry(60000, 24, 12);
+    const skyCol = [];
+    const pa = skyGeo.attributes.position;
+    const fogU = _rgbToUnit(SKY_FOG_RGB), midU = _rgbToUnit(SKY_MID_RGB), zenU = _rgbToUnit(SKY_ZENITH_RGB);
+    for (let i = 0; i < pa.count; i++) {
+      const y = pa.getY(i) / 60000;
+      let c;
+      if (y >= 0.12) c = _mixUnit(midU, zenU, (y - 0.12) / 0.88);
+      else if (y >= 0) c = _mixUnit(fogU, midU, y / 0.12);
+      else c = fogU;
+      skyCol.push(c[0], c[1], c[2]);
+    }
+    skyGeo.setAttribute('color', new THREE.Float32BufferAttribute(skyCol, 3));
+    const skyMesh = new THREE.Mesh(skyGeo, new THREE.MeshBasicMaterial({
+      vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false, depthTest: false,
+    }));
+    skyMesh.renderOrder = -10;
+    horizon.add(skyMesh);
+
+    // 太阳（低垂暖色光晕，程序化径向渐变贴图）
+    const sunCanvas = document.createElement('canvas');
+    sunCanvas.width = sunCanvas.height = 128;
+    const sg = sunCanvas.getContext('2d');
+    const grad = sg.createRadialGradient(64, 64, 8, 64, 64, 64);
+    grad.addColorStop(0, 'rgba(255,207,126,1)');
+    grad.addColorStop(0.25, 'rgba(255,190,90,0.85)');
+    grad.addColorStop(1, 'rgba(255,190,90,0)');
+    sg.fillStyle = grad;
+    sg.fillRect(0, 0, 128, 128);
+    const sun = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: threeTex(sunCanvas), transparent: true, fog: false, depthWrite: false, depthTest: false,
+    }));
+    sun.scale.set(15000, 15000, 1);
+    sun.position.set(Math.cos(2.35) * 56000, 4200, Math.sin(2.35) * 56000);
+    sun.renderOrder = -9;
+    horizon.add(sun);
+
+    // 两层远山剪影环（正弦叠加轮廓，雾豁免 + 预混大气透视色，与旧 renderSky 同款）
+    const mtnRing = (radius, amp, color, seed) => {
+      const N = 128, pos = [], idx = [];
+      const noise = t => Math.sin(t) * 0.5 + Math.sin(t * 2.3 + seed * 2) * 0.3 + Math.sin(t * 4.1 + seed * 3) * 0.2;
+      for (let i = 0; i <= N; i++) {
+        const a = (i / N) * Math.PI * 2;
+        const h = (0.55 + 0.45 * noise(a * 3 + seed)) * amp;
+        pos.push(Math.cos(a) * radius, -300, Math.sin(a) * radius);
+        pos.push(Math.cos(a) * radius, h, Math.sin(a) * radius);
+      }
+      for (let i = 0; i < N; i++) {
+        const b = i * 2;
+        idx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setIndex(idx);
+      return new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color, fog: false, side: THREE.DoubleSide }));
+    };
+    horizon.add(mtnRing(55000, 2600, 0x7f6a5b, 1.7));
+    horizon.add(mtnRing(46000, 3400, 0x5f5d62, 4.2));
+
+    // ── 草地（大平面，随距离融入雾色） ──
+    const grass = new THREE.Mesh(
+      new THREE.PlaneGeometry(160000, 160000),
+      new THREE.MeshBasicMaterial({ color: GRASS_COLOR }));
+    grass.rotation.x = -Math.PI / 2;
+    grass.position.y = Y_GRASS;
+    scene.add(grass);
+
+    // ── 路面/路缘/车道线/起点格（顶点色 ribbon，一次建好） ──
+    const RW = ROAD_WIDTH, n = track.n, pts = track.pts;
+    const roadPos = [], roadCol = [], roadIdx = [];
+    const rumPos = [], rumCol = [], rumIdx = [];
+    const dashPos = [], dashIdx = [];
+    const startP = [], startI = [];
+    // 边界 i 的横向偏移 o（单位=路半宽）世界坐标
+    const edge = (i, o) => {
+      const p = pts[i];
+      return [p.x - Math.sin(p.h) * o * RW, p.z + Math.cos(p.h) * o * RW];
+    };
+    // 四边形：近左/近右/远左/远右，索引绕序朝上
+    const quad = (P, I, nl, nr, fl, fr, y, colArr, c) => {
+      const vi = P.length / 3;
+      P.push(nl[0], y, nl[1], nr[0], y, nr[1], fl[0], y, fl[1], fr[0], y, fr[1]);
+      if (colArr) for (let k = 0; k < 4; k++) colArr.push(c[0], c[1], c[2]);
+      I.push(vi, vi + 1, vi + 2, vi + 1, vi + 3, vi + 2);
+    };
+    const C_ROAD = [[0.42, 0.44, 0.47], [0.40, 0.42, 0.45]];      // #6b7078 / #656a72
+    const C_RUMBLE = [[0.78, 0.25, 0.18], [0.91, 0.93, 0.94]];    // #c8402e / #e8ecef
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % (n + 1);
+      const alt = Math.floor(i / 3) % 2;
+      quad(roadPos, roadIdx, edge(i, -1), edge(i, 1), edge(j, -1), edge(j, 1), Y_ROAD, roadCol, C_ROAD[alt]);
+      quad(rumPos, rumIdx, edge(i, -1.14), edge(i, -1), edge(j, -1.14), edge(j, -1), Y_RUMBLE, rumCol, C_RUMBLE[alt]);
+      quad(rumPos, rumIdx, edge(i, 1), edge(i, 1.14), edge(j, 1), edge(j, 1.14), Y_RUMBLE, rumCol, C_RUMBLE[alt]);
+      if (alt) {
+        for (let l = 1; l < LANES; l++) {
+          const off = -1 + (2 / LANES) * l;
+          quad(dashPos, dashIdx, edge(i, off - 0.016), edge(i, off + 0.016), edge(j, off - 0.016), edge(j, off + 0.016), Y_DASH);
+        }
+      }
+      if (i === 0 || i === 1) {
+        for (let cIdx = 0; cIdx < 8; cIdx++) {
+          if ((cIdx + i) % 2 === 0) {
+            const oa = -1 + (2 * cIdx) / 8, ob = -1 + (2 * (cIdx + 1)) / 8;
+            quad(startP, startI, edge(i, oa), edge(i, ob), edge(j, oa), edge(j, ob), Y_START);
+          }
+        }
+      }
+    }
+    const meshOf = (pos, idx, mat, col) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      if (col) g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+      g.setIndex(idx);
+      g.computeVertexNormals();
+      scene.add(new THREE.Mesh(g, mat));
+    };
+    meshOf(roadPos, roadIdx, new THREE.MeshBasicMaterial({ vertexColors: true }), roadCol);
+    meshOf(rumPos, rumIdx, new THREE.MeshBasicMaterial({ vertexColors: true }), rumCol);
+    meshOf(dashPos, dashIdx, new THREE.MeshBasicMaterial({ color: 0xd8dce0 }));
+    meshOf(startP, startI, new THREE.MeshBasicMaterial({ color: 0xe8ecef }));
+
+    // ── 装饰精灵（billboard，同伪 3D 全朝向相机）+ 合并接地阴影 ──
+    const shPos = [], shIdx = [];
+    const pushShadow = (cx, cz, rx, rz, ex, ez) => {
+      // 贴地椭圆（12 边扇形，长轴横向 ex、短轴纵向 ez）
+      const fx = rz, fz = -rx;   // 行进方向 = right 旋转 -90°
+      const vi = shPos.length / 3;
+      shPos.push(cx, Y_SHADOW, cz);
+      for (let k = 0; k <= 12; k++) {
+        const a = (k / 12) * Math.PI * 2;
+        shPos.push(cx + rx * Math.cos(a) * ex + fx * Math.sin(a) * ez, Y_SHADOW, cz + rz * Math.cos(a) * ex + fz * Math.sin(a) * ez);
+      }
+      for (let k = 0; k < 12; k++) shIdx.push(vi, vi + 1 + k, vi + 2 + k);
+    };
+    for (const seg of track.segments) {
+      for (const sp of seg.sprites) {
+        const imgs = assets.scenery[sp.type];
+        const im = imgs && imgs[seg.index % imgs.length];
+        if (!im) continue;
+        const w = track.worldAt(seg.index * SEG_LEN, sp.offset);
+        const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: threeTex(im), transparent: true }));
+        spr.center.set(0.5, 0);
+        spr.scale.set(sp.size, sp.size * (im.height / im.width), 1);
+        spr.position.set(w.x, 0, w.z);
+        scene.add(spr);
+        pushShadow(w.x, w.z, w.rx, w.rz, sp.size * 0.42, sp.size * 0.12);
+      }
+    }
+    if (shIdx.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(shPos, 3));
+      g.setIndex(shIdx);
+      scene.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({
+        color: 0x000000, transparent: true, opacity: 0.30, depthWrite: false })));
+    }
+  }
+
+  /** AI 车精灵（race.setup 后调用）。*/
+  buildCars(race, assets) {
+    if (!this.scene) return;
+    for (const ai of race.ais) {
+      const img = assets.rear[ai.def.key];
+      if (!img) continue;
+      const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: threeTex(img), transparent: true }));
+      spr.center.set(0.5, 0);
+      spr.scale.set(CAR_WORLD_W, CAR_WORLD_W * (img.height / img.width), 1);
+      this.scene.add(spr);
+      this.carSprites.push(spr);
+      const g = new THREE.CircleGeometry(1, 14);
+      g.rotateX(-Math.PI / 2);
+      const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({
+        color: 0x000000, transparent: true, opacity: 0.38, depthWrite: false }));
+      m.scale.set(CAR_WORLD_W * 0.44, 1, CAR_WORLD_W * 0.13);
+      m.position.y = Y_SHADOW;
+      this.scene.add(m);
+      this.carShadows.push(m);
+    }
+  }
+
+  /** 每帧：相机跟随（位置/车道/高度 + 前瞻 + 抖动 + 侧倾 + 速度 FOV）+ 车精灵同步。*/
+  updateFrame(race, track, dt) {
+    if (!this.scene) return;
+    const p = race.player;
+    const cam = track.worldAt(p.position, p.playerX);
+    const look = track.worldAt(p.position + 2600, p.playerX * 0.82);
+    const shake = Math.max(race.shakeT > 0 ? race.shakeT / 0.3 : 0,
+      p.offRoadShake * clamp(p.speed / 6000, 0, 1) * 0.7);
+    this.camera.position.set(
+      cam.x + (shake > 0 ? (Math.random() - 0.5) * 60 * shake : 0),
+      CAMERA_HEIGHT + (shake > 0 ? (Math.random() - 0.5) * 34 * shake : 0),
+      cam.z + (shake > 0 ? (Math.random() - 0.5) * 60 * shake : 0));
+    this.camera.lookAt(look.x, CAMERA_HEIGHT - 40, look.z);
+    this.camera.rotation.z += -p.steerVis * 0.035;   // 转向轻微侧倾
+    // 速度 FOV（高速视野张开）
+    const spd01 = clamp(p.speed / (MAX_SPEED * p.def.maxMul), 0, 1);
+    this._fov = lerp(this._fov, 72 + 10 * spd01, Math.min(1, 6 * (dt || 1 / 60)));
+    if (Math.abs(this.camera.fov - this._fov) > 0.05) {
+      this.camera.fov = this._fov;
+      this.camera.updateProjectionMatrix();
+    }
+    this.horizon.position.set(cam.x, 0, cam.z);
+    for (let i = 0; i < race.ais.length && i < this.carSprites.length; i++) {
+      const w = track.worldAt(race.ais[i].z, race.ais[i].offset);
+      this.carSprites[i].position.set(w.x, 0, w.z);
+      this.carShadows[i].position.set(w.x, Y_SHADOW, w.z);
+    }
+  }
+
+  render() { if (this.scene) this.renderer.render(this.scene, this.camera); }
+
+  /** 场景销毁（几何/材质释放；贴图在 WeakMap 缓存共享，不 dispose）。*/
+  disposeScene() {
+    if (!this.scene) return;
+    this.scene.traverse(o => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) {
+        for (const m of (Array.isArray(o.material) ? o.material : [o.material])) m.dispose();
+      }
+    });
+    this.scene = null;
+    this.horizon = null;
+    this.carSprites = [];
+    this.carShadows = [];
+  }
 }
 
 /** 装饰摆放（确定性种子）：沿段两侧，弯道外侧加密形成"树墙"引导视线。*/
@@ -774,290 +1111,6 @@ function placeScenery(track) {
     }
   }
   return track;
-}
-
-/** 每帧天空 + 远山（含太阳，随视差平移）。*/
-function renderSky(ctx, VW, VH, horizonY, skyShift) {
-  // 天空渐变（地平线暖，天顶深）
-  const sky = ctx.createLinearGradient(0, 0, 0, horizonY);
-  sky.addColorStop(0, '#0e1a33');
-  sky.addColorStop(0.6, '#27446e');
-  sky.addColorStop(1, '#c98a4b');
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, VW, horizonY + 1);
-
-  // 太阳（低垂大光晕，黄昏竞速氛围）
-  const sunX = ((VW * 0.62 - skyShift * 0.25) % (VW * 2) + VW * 2) % (VW * 2) - VW * 0.5;
-  const sunY = horizonY - VH * 0.12;
-  const sunR = VH * 0.075;
-  const glow = ctx.createRadialGradient(sunX, sunY, sunR * 0.2, sunX, sunY, sunR * 4);
-  glow.addColorStop(0, 'rgba(255,190,90,0.55)');
-  glow.addColorStop(1, 'rgba(255,190,90,0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(sunX - sunR * 4, sunY - sunR * 4, sunR * 8, sunR * 8);
-  ctx.fillStyle = '#ffcf7e';
-  ctx.beginPath(); ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2); ctx.fill();
-
-  // 两层远山剪影（正弦叠加轮廓，视差系数不同）。大气透视：远山应比天空浅而灰（混向地平线暖色），深蓝剪影贴在橙色
-  // 地平线上会像 UFO 悬浮（远景修复 bug 实测）；近层比远层更深更近。
-  const mountains = [
-    { k: 0.12, amp: VH * 0.038, base: horizonY + 2, color: '#7f6a5b', seed: 1.7 },
-    { k: 0.3, amp: VH * 0.05, base: horizonY + 2, color: '#5f5d62', seed: 4.2 },
-  ];
-  for (const m of mountains) {
-    ctx.fillStyle = m.color;
-    ctx.beginPath();
-    ctx.moveTo(0, m.base);
-    for (let x = 0; x <= VW; x += 8) {
-      const t = (x + skyShift * m.k) * 0.006;
-      const h = Math.sin(t * 1.0 + m.seed) * 0.5 + Math.sin(t * 2.3 + m.seed * 2) * 0.3 + Math.sin(t * 4.1 + m.seed * 3) * 0.2;
-      ctx.lineTo(x, m.base - (0.55 + 0.45 * h) * m.amp);
-    }
-    ctx.lineTo(VW, m.base);
-    ctx.closePath();
-    ctx.fill();
-  }
-}
-
-/**
- * 伪 3D 主渲染：路面从近到远（画家算法 + maxy 裁剪），
- * 精灵从远到近（正确前后遮挡）。
- */
-function renderFrame(ctx, VW, VH, track, race, assets, skyShift, shakeAmp) {
-  const player = race.player;
-  const baseSeg = track.findSegment(player.position);
-  const basePercent = (player.position % SEG_LEN) / SEG_LEN;
-  const playerSeg = track.findSegment(player.position + PLAYER_Z);
-  const playerPercent = ((player.position + PLAYER_Z) % SEG_LEN) / SEG_LEN;
-  const playerY = lerp(playerSeg.p1.world.y, playerSeg.p2.world.y, playerPercent);
-
-  // 出界/碰撞抖动
-  let shx = 0, shy = 0;
-  if (shakeAmp > 0) { shx = (Math.random() - 0.5) * 22 * shakeAmp; shy = (Math.random() - 0.5) * 12 * shakeAmp; }
-
-  // 地平线（随坡度起伏 + 抖动）
-  const horizonY = VH * 0.5 - playerY * 0.06 + shy * 0.4;
-  _dbg_horizonY = Math.round(horizonY); _dbg_playerY = Math.round(playerY);   // QA 钩子读取
-  renderSky(ctx, VW, VH, horizonY, skyShift + shx * 0.5);
-  // 地平线以下先铺草色底：坡顶陡降时近处路面行被背面剔除/山脊剔除后，
-  // 行覆盖提前停止，底部区域若不铺底会露出上一帧残影
-  // （实测 d11 全屏灰幕+白色竖条残影的根因）。空缺区域 = 相机与首个
-  // 可见路行之间的近场地形（坡侧草地），近场基本无雾 → 用纯草色。
-  ctx.fillStyle = fogColor('#3a7430', 0);
-  ctx.fillRect(0, horizonY, VW, VH - horizonY);
-
-  // AI 车挂段（渲染 & 碰撞都按段组织）
-  for (const s of track.segments) s.cars.length = 0;
-  for (const ai of race.ais) {
-    track.findSegment(ai.z).cars.push(ai);
-  }
-
-  let maxy = VH;   // 用 let：L788 clipY = maxy = ... 会更新它（const 会每帧抛 TypeError）
-  let x = 0;
-  let dx = -(baseSeg.curve * basePercent);
-  let clipY = VH;
-  let farFog = 1;   // 最远已绘制路行的雾（空缺区填充用）
-
-  // ─── 路面：近 → 远（每段画草地/路缘/路面/车道线） ───
-  for (let n = 0; n < DRAW_DIST; n++) {
-    const seg = track.segments[(baseSeg.index + n) % track.n];
-    seg.looped = seg.index < baseSeg.index;
-    seg.fog = fogF(n / DRAW_DIST);
-    seg.clip = clipY;
-
-    const camZ = player.position - (seg.looped ? track.length : 0);
-    project(seg.p1, player.playerX * ROAD_WIDTH - x, playerY + CAMERA_HEIGHT, camZ, VW, VH);
-    project(seg.p2, player.playerX * ROAD_WIDTH - x - dx, playerY + CAMERA_HEIGHT, camZ, VW, VH);
-
-    x += dx;
-    dx += seg.curve;
-
-    // 路行压回地平线：陡坡爬升时远端行 p2.y 会升破天际线且行高反转
-    // （实测 rows：h 5→72 反转、路面捅到 y211-322 < horizonY，成"高塔"），
-    // 整行高于地平线的行会被背面剔除、部分伸出的行压缩在地平线处 ——
-    // 标准 pseudo-3D 坡顶表现（路在 horizon 消失，不捅穿天空）
-    if (seg.p2.screen.y < horizonY) seg.p2.screen.y = horizonY;
-    if (seg.p1.screen.y < horizonY) seg.p1.screen.y = horizonY;
-
-    // 三条件剔除：在相机后 / 背面朝向 / 被坡顶遮挡则跳过（经典算法）
-    if (seg.p1.camera.z <= CAMERA_DEPTH || seg.p2.screen.y >= seg.p1.screen.y || seg.p2.screen.y >= maxy) continue;
-
-    renderSegment(ctx, VW, seg);
-    // maxy 记行的顶边（p2.y）：它是"已绘制最高点"，同时是精灵裁剪线——
-    // 坡后被剔除路段上的车/树以 p1.y（行底）为裁剪线时，裁剪线在坡顶
-    // 轮廓下方 100-200px，整车浮在裁剪线之上（实测 lap_11 黄车悬空）
-    clipY = maxy = seg.p2.screen.y;
-    farFog = seg.fog;
-  }
-
-  // 坡顶遮挡空缺区（horizonY → maxy 之间无路行的地带）：按最远已绘制
-  // 路行的雾档重涂。固定无雾草绿在远场空缺（上坡坡顶）与天际线雾色
-  // 脱节，看起来像"道路断进草墙"（实测 t06）；近场空缺 fog≈1 仍为草绿。
-  if (maxy > horizonY) {
-    ctx.fillStyle = fogColor('#3a7430', Math.round((1 - farFog) * (FOG_STEPS - 1)));
-    ctx.fillRect(0, horizonY, VW, maxy - horizonY);
-  }
-
-  // ─── 精灵（装饰 + AI 车）：远 → 近 ───
-  // ?nosprites：诊断开关隐藏全部精灵（定位 tan 横带来源用）。
-  for (let n = DRAW_DIST - 1; n > 0 && !NOSPRITES; n--) {
-    const seg = track.segments[(baseSeg.index + n) % track.n];
-    // 跳过"还没投影/在相机后"的段；上坡顶背面的精灵交给 clip 裁剪（Jake Gordon 同款）
-    if (seg.p1.camera.z <= CAMERA_DEPTH) continue;
-
-    // 远景精灵随雾淡出（与路面雾一致，否则远景车贴在雾色路面上突兀）
-    ctx.globalAlpha = seg.fog;
-
-    for (const ai of seg.cars) {
-      const percent = (ai.z % SEG_LEN) / SEG_LEN;
-      const scale = lerp(seg.p1.screen.scale, seg.p2.screen.scale, percent);
-      const sx = lerp(seg.p1.screen.x, seg.p2.screen.x, percent) + scale * ai.offset * ROAD_WIDTH * VW / 2;
-      const sy = lerp(seg.p1.screen.y, seg.p2.screen.y, percent);
-      const img = assets.rear[ai.def.key];
-      const drawW = scale * CAR_WORLD_W * VW / 2;
-      // 接地阴影：无影车贴图在远处（尤其雾带里路面几乎不可见时）会"漂浮"
-      // ——椭圆压在路面上、车精灵画在其上，车轮有着地感；随 seg.fog
-      // 一同淡出，并按 seg.clip 垂直裁剪（坡后车的影子不画到坡面上）。
-      if (drawW > 3) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(0, 0, VW, seg.clip);
-        ctx.clip();
-        ctx.beginPath();
-        ctx.ellipse(sx, sy, drawW * 0.44, Math.max(1.5, drawW * 0.13), 0, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(0,0,0,0.38)';
-        ctx.fill();
-        ctx.restore();
-      }
-      if (img) {
-        const drawH = drawW * (img.height / img.width);
-        drawClipped(ctx, img, sx - drawW / 2, sy - drawH, drawW, drawH, seg.clip);
-      }
-    }
-    // 装饰精灵雾化衰减更陡（fog²）：饱和绿树贴在土黄雾底上对比突兀、
-    // 地平线上方易出"漂浮深色小条"（远景修复 bug 实测）；AI 车保持 seg.fog
-    // （比赛信息可见性优先）
-    ctx.globalAlpha = seg.fog * seg.fog;
-    for (const sp of seg.sprites) {
-      const img = assets.scenery[sp.type][0];   // 每类多张时按段索引轮换
-      const imgs = assets.scenery[sp.type];
-      const im = imgs.length ? imgs[seg.index % imgs.length] : img;
-      if (!im) continue;
-      const scale = seg.p1.screen.scale;
-      const sx = seg.p1.screen.x + scale * sp.offset * ROAD_WIDTH * VW / 2;
-      const sy = seg.p1.screen.y;
-      const drawW = scale * sp.size * VW / 2;
-      const drawH = drawW * (im.height / im.width);
-      // 接地阴影：同 AI 车（石头无影在远处同样漂浮）；globalAlpha 已是
-      // fog²，影子随距离平方淡出更陡
-      if (drawW > 3) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(0, 0, VW, seg.clip);
-        ctx.clip();
-        ctx.beginPath();
-        ctx.ellipse(sx, sy, drawW * 0.42, Math.max(1.5, drawW * 0.12), 0, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(0,0,0,0.30)';
-        ctx.fill();
-        ctx.restore();
-      }
-      drawClipped(ctx, im, sx - drawW / 2, sy - drawH, drawW, drawH, seg.clip);
-    }
-  }
-  ctx.globalAlpha = 1;   // 精灵绘制后恢复（speedLines/驾驶舱不透明绘制）
-}
-
-/** 带遮挡的精灵绘制（山坡挡住的部分不画）。*/
-function drawClipped(ctx, img, dx, dy, dw, dh, clipY) {
-  const clipH = clipY ? Math.max(0, dy + dh - clipY) : 0;
-  if (clipH < dh && dw > 0.5 && dh > 0.5) {
-    const srcH = img.height * (1 - clipH / dh);
-    if (srcH > 0) ctx.drawImage(img, 0, 0, img.width, srcH, dx, dy, dw, dh - clipH);
-  }
-}
-
-/**
- * 段雾色表：预计算「颜色 × 雾档」的混合串，避免渲染循环里每帧
- * parseInt + 模板字符串（260 段 × 4 面 × 60fps ≈ 6 万次/s 的字符串分配）。雾向天色 (199,138,75) 混合（黄昏地平线色）。
- */
-const FOG_STEPS = 48;
-const _fogTable = {};
-function fogColor(hex, fogIdx) {
-  // fogIdx: 0 = 最近（原色），FOG_STEPS-1 = 最远（最浓天色）
-  const key = hex + fogIdx;
-  let v = _fogTable[key];
-  if (v) return v;
-  const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
-  const t = fogIdx / (FOG_STEPS - 1);
-  v = `rgb(${Math.round(r * (1 - t) + 199 * t)},${Math.round(g * (1 - t) + 138 * t)},${Math.round(b * (1 - t) + 75 * t)})`;
-  _fogTable[key] = v;
-  return v;
-}
-
-/** 单段路面绘制：草地/路缘/路面/车道线/起点格。*/
-function renderSegment(ctx, VW, seg) {
-  const p1 = seg.p1.screen, p2 = seg.p2.screen;
-  const fogIdx = Math.round((1 - seg.fog) * (FOG_STEPS - 1));
-  const alt = Math.floor(seg.index / 3) % 2;    // 颜色交替节拍（3 段一组）
-
-  const grass = alt ? '#3f7d34' : '#3a7430';
-  const road = alt ? '#6b7078' : '#656a72';
-  const rumble = alt ? '#c8402e' : '#e8ecef';
-  const lane = alt ? '#d8dce0' : '#c9ced4';
-
-  // 草地整行（路两侧到画布边）。陡坡近段单段可覆盖数百屏行，单色平铺
-  // 会成"墙面感"（交替是按段的，救不了单段）——行高 > 60px 时改行内
-  // 垂直渐变：顶部多
-  // 6 档雾 = 远处距离衰减近似，破坏平坦感。
-  const grassC = fogColor(grass, fogIdx);
-  if (p1.y - p2.y > 60) {
-    const grad = ctx.createLinearGradient(0, p2.y, 0, p1.y);
-    grad.addColorStop(0, fogColor(grass, Math.min(fogIdx + 6, FOG_STEPS - 1)));
-    grad.addColorStop(1, grassC);
-    ctx.fillStyle = grad;
-  } else {
-    ctx.fillStyle = grassC;
-  }
-  ctx.fillRect(0, p2.y, VW, p1.y - p2.y);
-  // 路缘（左右两条）
-  poly(ctx, p1.x - p1.w * 1.14, p1.y, p1.x - p1.w, p1.y, p2.x - p2.w, p2.y, p2.x - p2.w * 1.14, p2.y, fogColor(rumble, fogIdx));
-  poly(ctx, p1.x + p1.w * 1.14, p1.y, p1.x + p1.w, p1.y, p2.x + p2.w, p2.y, p2.x + p2.w * 1.14, p2.y, fogColor(rumble, fogIdx));
-  // 路面
-  poly(ctx, p1.x - p1.w, p1.y, p1.x + p1.w, p1.y, p2.x + p2.w, p2.y, p2.x - p2.w, p2.y, fogColor(road, fogIdx));
-
-  // 车道线（3 车道 2 条虚线）
-  if (alt) {
-    const lw1 = p1.w * 0.016, lw2 = p2.w * 0.016;
-    for (let l = 1; l < LANES; l++) {
-      const off = -1 + (2 / LANES) * l;
-      poly(ctx,
-        p1.x + p1.w * off - lw1, p1.y, p1.x + p1.w * off + lw1, p1.y,
-        p2.x + p2.w * off + lw2, p2.y, p2.x + p2.w * off - lw2, p2.y, fogColor(lane, fogIdx));
-    }
-  }
-  // 起点线：黑白格两行（段 0-1）
-  if (seg.index === 0 || seg.index === 1) {
-    const cells = 8;
-    for (let i = 0; i < cells; i++) {
-      const offA = -1 + (2 * i) / cells, offB = -1 + (2 * (i + 1)) / cells;
-      if ((i + seg.index) % 2 === 0) {
-        poly(ctx,
-          p1.x + p1.w * offA, p1.y, p1.x + p1.w * offB, p1.y,
-          p2.x + p2.w * offB, p2.y, p2.x + p2.w * offA, p2.y, fogColor('#e8ecef', Math.round(fogIdx * 0.4)));
-      }
-    }
-  }
-}
-
-function poly(ctx, x1, y1, x2, y2, x3, y3, x4, y4, color) {
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(x1, y1);
-  ctx.lineTo(x2, y2);
-  ctx.lineTo(x3, y3);
-  ctx.lineTo(x4, y4);
-  ctx.closePath();
-  ctx.fill();
 }
 
 /** 方向盘 + 挡风玻璃（第一人称驾驶舱，全部程序化）。*/
@@ -1189,7 +1242,6 @@ function renderCockpit(ctx, VW, VH, player, tSec) {
 
 /** 后视镜状态（模块级小寄存器，避免改 renderCockpit 签名）。*/
 let _rearview = null;
-let _dbg_horizonY = 0, _dbg_playerY = 0;   // QA 钩子：renderFrame 每帧寄存地平线/玩家高度
 function race_rearview_state() { return _rearview; }
 
 /** 小地图底图（段中心线 2D 投影，一次性画好）。*/
@@ -1274,7 +1326,6 @@ class Race {
     this.events = [];
     this.rubberBand = true;
     this.difficulty = 'normal';
-    this.skyShift = 0;          // 天空视差累计（弯度 × 速度）
     this.shakeT = 0;
   }
 
@@ -1304,7 +1355,6 @@ class Race {
     this.countdown = 3.8;
     this.time = 0;
     this.events = [];
-    this.skyShift = 0;
     this._rearCache = null;
   }
 
@@ -1343,7 +1393,6 @@ class Race {
     // ─── 玩家物理 ───
     const p = this.player;
     p.update(dt, playerInput, track);
-    this.skyShift += track.findSegment(p.position).curve * (p.speed / MAX_SPEED) * 42 * dt;
 
     // ─── AI 推进 ───
     const all = [p, ...this.ais];
@@ -1497,10 +1546,15 @@ async function showLeaderboard() {
 
 function init() {
   const canvas = $('game-canvas');
-  const ctx = canvas.getContext('2d');
+  const overlay = $('overlay-canvas');
+  const ctx = overlay.getContext('2d');   // 2D 覆盖层：驾驶舱 + 速度线（WebGL 主画布之上）
   const input = new Input();
   const audio = new AudioFX();
   let dpr = 1, VW = 0, VH = 0;
+
+  // three.js 真 3D 渲染器（WebGL 不可用时 ok=false，页面降级为纯 2D 驾驶舱）
+  const renderer3d = new Renderer3D(canvas);
+  if (!renderer3d.ok) showToast('WebGL 不可用，3D 场景未启用');
 
   // 赛道按所选重建（startRace 里 new），这里先建第一条兜底（QA 钩子/渲染循环依赖）
   let track = new SegmentTrack(TRACKS[0].recipe, TRACKS[0].mapWP);
@@ -1514,22 +1568,14 @@ function init() {
   let fps = 60;
   const DEBUG = new URLSearchParams(location.search).has('debug');
   const AUTO = new URLSearchParams(location.search).has('auto');   // ?auto：autopilot 代驾（无头浏览器 QA 用）
-  // QA 钩子：暴露玩家状态 + 近场 48 段的上一帧投影（定位渲染爆炸用）
+  // QA 钩子：暴露玩家状态 + 几何赛道信息（E2E/诊断用）
   window.__race_debug = () => {
     const p = race.player;
-    const baseSeg = track.findSegment(p.position);
-    const rows = [];
-    for (let n = 0; n < Math.min(DRAW_DIST, 260); n++) {
-      const s = track.segments[(baseSeg.index + n) % track.n];
-      rows.push([n, s.index, Math.round(s.p1.screen.y), Math.round(s.p2.screen.y),
-        +s.p1.screen.scale.toFixed(5), Math.round(s.clip), s.looped ? 1 : 0,
-        +s.fog.toFixed(3), Math.round((1 - s.fog) * 47),
-        Math.round(s.p1.screen.x), Math.round(s.p1.screen.w),
-        Math.round(s.p2.screen.x), Math.round(s.p2.screen.w)]);
-    }
+    const seg = track.findSegment(p.position + PLAYER_Z);
+    const pt = track.pts[seg.index];
     return { pos: Math.round(p.position), spd: Math.round(p.speed), lap: p.lap,
-      x: +p.playerX.toFixed(2), grass: p.onGrass ? 1 : 0, baseIdx: baseSeg.index,
-      horizonY: _dbg_horizonY, playerY: _dbg_playerY, rows };
+      x: +p.playerX.toFixed(2), grass: p.onGrass ? 1 : 0, segIdx: seg.index,
+      curve: +seg.curve.toFixed(2), wx: Math.round(pt.x), wz: Math.round(pt.z) };
   };
 
   // 玩家代驾：复用 computeAI 的 vTarget/offsetTarget
@@ -1552,8 +1598,9 @@ function init() {
   function resize() {
     dpr = window.devicePixelRatio || 1;
     VW = window.innerWidth; VH = window.innerHeight;
-    canvas.width = Math.round(VW * dpr);
-    canvas.height = Math.round(VH * dpr);
+    overlay.width = Math.round(VW * dpr);   // WebGL 画布尺寸由 renderer.setSize 管理
+    overlay.height = Math.round(VH * dpr);
+    renderer3d.resize(VW, VH, dpr);
   }
   window.addEventListener('resize', resize);
   resize();
@@ -1650,6 +1697,8 @@ function init() {
     const diff = $('difficulty').value;
     minimap = renderMinimapBase(track);   // 小地图随赛道重建
     race.setup(playerDef, name, diff);
+    renderer3d.buildScene(track, assets);   // 3D 场景随赛道重建
+    renderer3d.buildCars(race, assets);
     hideScreens();
     speedLines = new SpeedLines();
     // 倒计时文案与提示音全部交给 count/go 事件，避免双触发
@@ -1773,13 +1822,22 @@ function init() {
     drawDot(pSeg.mapX, pSeg.mapY, 4, '#f67405', true);
   }
 
-  function render() {
+  function render(dt) {
     const p = race.player;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // three.js 真 3D 场景（天空/路面/精灵，相机跟随）
+    if (renderer3d.ok && renderer3d.scene) {
+      renderer3d.updateFrame(race, track, dt);
+      renderer3d.render();
+    } else {
+      // WebGL 不可用降级：铺雾色底防止残影
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = 'rgb(199,138,75)';
+      ctx.fillRect(0, 0, VW, VH);
+    }
 
-    // 伪 3D 场景（含天空/路面/精灵）
-    const shakeAmp = Math.max(race.shakeT > 0 ? race.shakeT / 0.3 : 0, p.offRoadShake * clamp(p.speed / 6000, 0, 1) * 0.7);
-    renderFrame(ctx, VW, VH, track, race, assets, race.skyShift, shakeAmp);
+    // 2D 覆盖层：速度线 + 驾驶舱（透明画布叠在 WebGL 之上）
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, VW, VH);
     speedLines.draw(ctx, VW, VH);
     renderCockpit(ctx, VW, VH, p, race.time);
 
@@ -1808,7 +1866,7 @@ function init() {
         p.onGrass ? 1 : 0);
       updateRearview();
     }
-    if (race.state !== 'idle') render();
+    if (race.state !== 'idle') render(dt);
   }
 
   window.addEventListener('keydown', e => input.onKeyDown(e));

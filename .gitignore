@@ -8,6 +8,7 @@ leaderboard.json
 # 生成管线工作状态与中间产物（可由 tools/ 管线重新生成）
 tools/.fp_picks.json
 tools/.*.json
+tools/.test_last.log
 tools/_*.txt
 tools/_rear_blob_backup/
 tools/_browser_shots/

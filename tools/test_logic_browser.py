@@ -89,6 +89,11 @@ def main() -> int:
     for line in log:
         print(line)
     print(f"\n==== {result['pass']} 通过 / {result['fail']} 失败 ====")
+    # GBK 控制台会吃掉 ✓/✗，同时写 UTF-8 日志便于定位失败项
+    with open(os.path.join(ROOT, 'tools', '.test_last.log'), 'w', encoding='utf-8') as f:
+        for line in log:
+            f.write(line + '\n')
+        f.write(f"==== {result['pass']} 通过 / {result['fail']} 失败 ====\n")
     return 1 if result['fail'] else 0
 
 

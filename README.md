@@ -1,6 +1,6 @@
 # 极速狂飙 · 第一视角网页赛车
 
-基于 Python 零依赖静态服务器 + Canvas 2D 伪 3D 渲染的第一视角赛车游戏。
+基于 Python 零依赖静态服务器 + three.js 真 3D 渲染的第一视角赛车游戏。
 FLUX.2 生成全部美术素材（车、纹理、装饰、标题），程序化绘制驾驶舱与仪表。
 
 ## 运行
@@ -12,7 +12,7 @@ python server.py --port 9000
 
 ## 玩法
 
-- **视角**：第一视角（挡风玻璃 + 方向盘 + 仪表台），经典伪 3D 公路渲染。
+- **视角**：第一视角（挡风玻璃 + 方向盘 + 仪表台），three.js 真 3D 透视相机。
 - **目标**：3 圈完赛，冲击排行榜。
 - **操作**：
   - `W/↑` 油门，`S/↓` 刹车/倒车，`A/D` 或 `←/→` 转向
@@ -32,7 +32,7 @@ python server.py --port 9000
 | 层 | 实现 |
 | --- | --- |
 | 服务器 | `server.py` 标准库静态服务器 + JSON 排行榜（持久化 `leaderboard.json`） |
-| 渲染 | Canvas 2D 段式伪 3D（OutRun 式透视投影 + 路边 billboard + 距离雾） |
+| 渲染 | three.js 真 3D（透视相机 + 赛道网格 + billboard 精灵 + 距离雾，`web/lib/` 自托管 r128） |
 | 物理 | lane 坐标街机模型：离心外甩、手刹甩尾、草地减速 |
 | AI | 曲率前瞻限速 + 弯心走线 + 前车避让，难度系数 + 橡皮筋 |
 | 音效 | WebAudio 程序化引擎声（双锯齿 + 滤波）、打滑噪声、碰撞 |
@@ -42,9 +42,10 @@ python server.py --port 9000
 
 ```
 server.py              零依赖静态服务器 + 排行榜 API
-web/index.html         页面骨架（5 屏 + HUD + 触屏按键）
+web/index.html         页面骨架（5 屏 + HUD + 触屏按键 + 双层画布）
 web/style.css          深色赛道主题
-web/game.js            游戏主体（赛道/物理/AI/渲染/音频/HUD，~1700 行）
+web/game.js            游戏主体（赛道几何/物理/AI/3D 渲染/音频/HUD，~1960 行）
+web/lib/three.min.js   three.js r128（自托管，离线可用）
 assets/cars/           6 色 F1 赛车俯视图（选车界面用，512² 透明 PNG）
 assets/fp/             第一视角素材：6 色车尾图 + 树/灌木/石头侧视图
 assets/scenery/        俯视版装饰（备用）
@@ -54,14 +55,26 @@ tools/gen_scenery.py       8080 工作台出装饰素材（俯视版）
 tools/gen_fp_assets.py     8080 工作台出第一视角素材（车尾/侧视装饰）
 tools/process_assets.py    抠图（青底泛洪 + 分级 alpha + 去色）+ 尺寸归一
 tools/qa_assets.py         程序化 QA（朝向/接缝/青残留/覆盖率/manifest）
-tools/test_game_logic.js   node 逻辑测试 81 项（无浏览器）
+tools/test_game_logic.js   node 逻辑测试 82 项（无浏览器）
 tools/regen_rear_level.py  重生成平视车尾贴图（并行提交 + 分批）
 tools/regen_batch.py       分批生成（2 任务/批，避服务端 30 分钟超时）
 tools/clean_rear_blob.py   清车尾贴图底部烘焙光斑 + 重裁 bbox
 tools/test_logic_browser.py 无 node 环境的浏览器版逻辑测试（读 test_game_logic.js 注入 Chromium）
 ```
 
-CHANGELOG.md           开发历史（需求/实现/实测证据，12 节）
+CHANGELOG.md           开发历史（需求/实现/实测证据，13 节）
+
+## 赛道几何（真 3D）
+
+```
+mapWP 手绘闭合折线 → Catmull-Rom 闭环加密 → 拉普拉斯自适应开弯
+    （最急弯 curve ≤ 7，与配方时代急弯同口径）→ 弧长均匀重采样
+    → 缩放至配方段数 × SEG_LEN → 每段 curve = Δ朝向/DTHETA
+```
+
+- 各赛道**段数/总长与配方时代一致**（极速环道 496 段/99200 单位…），圈速可比；
+- 弯度从**真实几何导出**（AI 限速/离心/走线全部吃真实曲率）；
+- 小地图 = 几何投影（渲染形状与地图一致——伪 3D 时代二者不一致）。
 
 ## 素材管线
 
@@ -79,15 +92,13 @@ CHANGELOG.md           开发历史（需求/实现/实测证据，12 节）
 
 ## 实测记录
 
-- `tools/test_game_logic.js` 45/45 通过：
-  - 赛道：482 段 / 总长 96400 / 小地图闭合残差 0%（手绘折线闭合 by construction）/ lastY=0（高度归零）
-  - AI 试跑：6 车全部完赛，全程出界帧 0.0%，玩家代驾 54.9s（圈时 16.6/16.0/16.0）
-  - 物理：极速 = maxSpeed、刹停 0.3s、手刹侧移、离心外甩、草地减速各专项
-- 服务器冒烟：静态资源 / 排行榜 GET+POST / 非法输入 400 拒绝。
-- 素材 QA：6 车尾（512×300-342，覆盖 0.58-0.74）+ 9 张侧视装饰（覆盖 0.57-0.82）
-  + 纹理 + 标题全部通过（exit 0）。
-- HTTP 冒烟：`/assets/fp/manifest.json`、`cars_rear/car_rear_red.png`、
-  `scenery/tree_side_1.png` 等全部 200；排行榜 GET/POST、非法输入 400 拒绝。
+- `tools/test_game_logic.js` 82/82 通过（浏览器版 runner）：
+  - 赛道：4 条几何赛道段数/总长与配方一致 / 小地图闭环 by construction / lastY=0
+  - AI 试跑：6 车 × 4 赛道全部完赛无 NaN（极速环道代驾 59.0s，圈时 18.0/17.4/17.3）
+  - 物理：极速 = maxSpeed、刹停、手刹侧移、离心外甩（动态找右弯段）、草地减速各专项
+- E2E 25/25（Playwright）：静态资源（含 three.min.js）→ 选赛道/车 → 倒计时/驾驶/
+  世界坐标推进 → 三圈完赛 → 结算表 → 再来一局 → 控制台 0 错误 → 排行榜提交自清理。
+- 素材 QA：6 车尾（512×280-328，覆盖 0.69-0.77）+ 9 张侧视装饰全部通过（exit 0）。
 
 ## 改动历史
 

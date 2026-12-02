@@ -40,12 +40,12 @@ ok(fs0.index === track.n - 1 || fs0.index === track.n - 2, `z=-100 → 段 ${fs0
 const fs1 = track.findSegment(track.length + 100);
 ok(fs1.index === 0, `z=L+100 → 段 ${fs1.index}（首段）`);
 
-// 发夹处前瞻：curve=-7 段前方 24 段内 maxCurvAhead 应显著 > 0
-let hairpinIdx = -1;
-track.segments.forEach((s, i) => { if (s.curve === -7) hairpinIdx = i; });
-ok(hairpinIdx > 0, `发夹段存在于配方（index=${hairpinIdx}）`);
+// 急弯前瞻：几何赛道最急弯段（|curve| 最大）前方 24 段内 maxCurvAhead 应显著 > 0
+let hairpinIdx = -1, hairpinC = 0;
+track.segments.forEach((s, i) => { if (Math.abs(s.curve) > Math.abs(hairpinC)) { hairpinC = s.curve; hairpinIdx = i; } });
+ok(hairpinIdx > 0 && Math.abs(hairpinC) >= 3, `急弯段存在（index=${hairpinIdx}, curve=${hairpinC.toFixed(1)}）`);
 const mca = track.maxCurvAhead(hairpinIdx * G.SEG_LEN, 24);
-ok(mca >= 4, `发夹前瞻最大弯度 ${mca} ≥ 4（AI 会在此大幅减速）`);
+ok(mca >= 3, `急弯前瞻最大弯度 ${mca.toFixed(1)} ≥ 3（AI 会在此大幅减速）`);
 
 /* ─────────── 2. 装饰摆放 ─────────── */
 section('装饰摆放');
@@ -91,15 +91,18 @@ for (let t = 0; t < 4; t += 1 / 60) car.update(1 / 60, inputFull, track);
 const maxS = G.MAX_SPEED * def.maxMul;
 ok(car.speed > maxS * 0.5 && car.speed <= maxS, `4 秒全油门速度 ${car.speed.toFixed(0)} ∈ (0.5max, max]（max=${maxS.toFixed(0)}）`);
 
-// 弯道离心：入右弯不转向 → 被推向左侧（playerX 减小）
+// 弯道离心：入右弯（curve ≥ 2）不转向 → 被推向左侧（playerX 减小）。
+// 几何赛道弯段位置由 mapWP 形状决定，动态查找最急右弯段
+let rightIdx = -1, rightC = 0;
+track.segments.forEach((s, i) => { if (s.curve > rightC) { rightC = s.curve; rightIdx = i; } });
+ok(rightIdx > 0 && rightC >= 1.5, `右弯段存在（index=${rightIdx}, curve=${rightC.toFixed(1)}）`);
 const carC = new G.PlayerCar(def, true);
 carC.placeGrid(track, 7, 0);
 carC.speed = G.MAX_SPEED * 0.8;
-// 推进到大右弯（T1 curve=3.5，配方首段直道 44 段后）之后
-const t1Start = 44 * G.SEG_LEN;
-carC.position = t1Start + 5 * G.SEG_LEN; carC._absStart = carC.position; carC.total = 0;
+carC.position = ((rightIdx - 8) * G.SEG_LEN + track.length) % track.length;
+carC._absStart = carC.position; carC.total = 0;
 const xBefore = carC.playerX;
-for (let t = 0; t < 1.0; t += 1 / 60) carC.update(1 / 60, inputFull, track);
+for (let t = 0; t < 0.6; t += 1 / 60) carC.update(1 / 60, inputFull, track);
 ok(carC.playerX < xBefore - 0.05, `右弯全速不转向被离心外甩（playerX ${xBefore.toFixed(2)} → ${carC.playerX.toFixed(2)}）`);
 
 // 出界减速：把车推出路缘，速度应被压制（慢速时弯道离心可把车推回路内，onGrass 非持续）
@@ -226,10 +229,10 @@ for (const tDef of G.TRACKS) {
   ok(trk.segments.every(s => isFinite(s.curve)), `[${tDef.name}] 全部段弯度有限`);
   ok(trk.segments.every(s => isFinite(s.mapX) && isFinite(s.mapY)), `[${tDef.name}] 小地图 2D 坐标全部有限`);
 
-  // 小地图闭合：首尾残差（手绘折线闭环 by construction）
+  // 小地图闭合：首段与末段应相邻（≤2 段间距；不闭合时会是数千单位豁口）
   const mmA = trk.segments[0], mmB = trk.segments[trk.n - 1];
   const mmD = Math.hypot(mmA.mapX - mmB.mapX, mmA.mapY - mmB.mapY);
-  ok(mmD < 40, `[${tDef.name}] 小地图首尾残差 ${mmD.toFixed(1)} < 40（折线闭合）`);
+  ok(mmD < G.SEG_LEN * 2, `[${tDef.name}] 小地图首尾相邻 ${mmD.toFixed(1)} < ${G.SEG_LEN * 2}（几何闭环）`);
 
   // 整场 autopilot 试跑：6 车完赛、无 NaN
   const rc = new G.Race(trk);
