@@ -318,7 +318,8 @@ body {
   transition: border-color 0.12s, transform 0.08s;
 }
 
-.car-card img { width: 76%; image-rendering: auto; }
+.car-card .car-shot { width: 76%; border-radius: 6px; }
+.car-card .car-shot-ph { aspect-ratio: 1; }
 
 .car-card .car-name { font-size: 15px; font-weight: 700; }
 

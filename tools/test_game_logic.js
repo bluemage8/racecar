@@ -234,6 +234,32 @@ for (const tDef of G.TRACKS) {
   const mmD = Math.hypot(mmA.mapX - mmB.mapX, mmA.mapY - mmB.mapY);
   ok(mmD < G.SEG_LEN * 2, `[${tDef.name}] 小地图首尾相邻 ${mmD.toFixed(1)} < ${G.SEG_LEN * 2}（几何闭环）`);
 
+  // 路边装饰净空：精灵基点（含树冠半宽）不得落在任何路段路面/路肩上
+  // （发夹弯内场的树会落在折返车道 —— placeScenery 全局净空校验防回归）
+  G.placeScenery(trk);
+  const RUMBLE = G.ROAD_WIDTH * 1.14;
+  const segDist = (px, pz, a, b) => {
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const L2 = dx * dx + dz * dz;
+    let t = L2 ? ((px - a.x) * dx + (pz - a.z) * dz) / L2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - a.x - dx * t, pz - a.z - dz * t);
+  };
+  let spritesN = 0, blocked = 0;
+  for (const sg of trk.segments) {
+    for (const sp of sg.sprites) {
+      spritesN++;
+      const P = trk.worldAt(sg.index * G.SEG_LEN, sp.offset);
+      const need = RUMBLE + sp.size * 0.5;
+      for (let j = 0; j < trk.n; j++) {
+        if (Math.abs(j - sg.index) < 4 || Math.abs(j - sg.index) > trk.n - 4) continue;
+        if (segDist(P.x, P.z, trk.pts[j], trk.pts[j + 1]) < need) { blocked++; break; }
+      }
+    }
+  }
+  ok(blocked === 0 && spritesN > 100,
+    `[${tDef.name}] 装饰净空：${spritesN} 棵、挡路 ${blocked}（须为 0）`);
+
   // 整场 autopilot 试跑：6 车完赛、无 NaN
   const rc = new G.Race(trk);
   rc.setup(G.CAR_DEFS[0], 'autopilot', 'normal');
@@ -248,6 +274,61 @@ for (const tDef of G.TRACKS) {
   ok(rc.state === 'finished' && !sawNaN2, `[${tDef.name}] autopilot ${simT2.toFixed(1)}s 完赛、全程无 NaN`);
   ok(rc.player.lapTimes.length === G.TOTAL_LAPS, `[${tDef.name}] 圈时记录 ${rc.player.lapTimes.length} = ${G.TOTAL_LAPS}`);
   ok(rc.player.lapTimes.every(t => t > 10 && t < 120), `[${tDef.name}] 圈时合理（${rc.player.lapTimes.map(t => t.toFixed(1)).join('/')}）`);
+}
+
+/* ─────────── 7. 碰撞物理（冷却/动量传递/AI 反应） ─────────── */
+section('碰撞物理');
+{
+  const trk = new G.SegmentTrack(G.TRACKS[0].recipe, G.TRACKS[0].mapWP);
+  const rc = new G.Race(trk);
+  rc.setup(G.CAR_DEFS[0], 't', 'normal');
+  rc.state = 'racing';   // 跳过倒计时（countdown 期间 update 不跑物理）
+  const p = rc.player, ai = rc.ais[0];
+  const idle = { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
+  // 追尾：玩家贴上前方 AI（dz < 402 且横向重叠）
+  p.position = 5000; p.playerX = ai.offset; p.speed = 9000;
+  ai.z = p.position + 250; ai.speed = 3000;
+  rc.update(1 / 60, idle);
+  const ev = rc.events.filter(e => e.type === 'collide');
+  ok(ev.length === 1 && ev[0].kind === 'car', `追尾产生 collide 事件（${ev.length} 个）`);
+  ok(p.speed < 2500, `玩家减速至前车节奏（实测 ${p.speed.toFixed(0)} < 2500）`);
+  ok(ai.speed > 3000, `被撞 AI 动量前推（${ai.speed.toFixed(0)} > 3000）`);
+  ok(ai.wobble > 0, `AI 视觉摆动激活（${ai.wobble.toFixed(2)}）`);
+  ok(rc.collideCd > 0.3, `碰撞冷却激活（${rc.collideCd.toFixed(2)}s）`);
+  // 冷却期内不重复触发
+  rc.events.length = 0;
+  ai.speed = 1000;
+  rc.update(1 / 60, idle);
+  ok(rc.events.filter(e => e.type === 'collide').length === 0, '冷却期内同接触不重复触发');
+  // 冷却耗尽后可再次触发
+  for (let i = 0; i < 30; i++) rc.update(1 / 60, idle);   // 0.5s
+  ok(rc.collideCd <= 0, '冷却 0.5s 后耗尽');
+}
+{
+  // 撞树：放在精灵旁边全速通过
+  const trk2 = new G.SegmentTrack(G.TRACKS[0].recipe, G.TRACKS[0].mapWP);
+  G.placeScenery(trk2);
+  const seg = trk2.segments.find(s => s.sprites.length > 0);
+  const sp = seg.sprites[0];
+  const rc2 = new G.Race(trk2);
+  rc2.setup(G.CAR_DEFS[0], 't', 'normal');
+  rc2.state = 'racing';
+  const p2 = rc2.player;
+  const idle = { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
+  // findSegment(p.position + PLAYER_Z) 须命中 seg：扫整个命中窗口
+  let hit = null;
+  for (let dz = 0; dz < G.SEG_LEN; dz += 50) {
+    p2.position = seg.index * G.SEG_LEN - G.PLAYER_Z + dz;
+    rc2.events.length = 0;
+    p2.speed = 8000; p2.playerX = sp.offset;
+    rc2.collideCd = 0;
+    rc2.update(1 / 60, idle);
+    hit = rc2.events.find(e => e.type === 'collide' && e.kind === 'tree');
+    if (hit) break;
+  }
+  ok(hit && hit.force >= 0.3, `撞树产生 tree 事件（force ${hit ? hit.force.toFixed(2) : '无'}）`);
+  ok(p2.speed < 8000 * 0.2, `撞树后速度骤降（${p2.speed.toFixed(0)}）`);
+  ok(Math.abs(p2.playerX - sp.offset) > 0.1, `玩家被弹出精灵横向范围（${p2.playerX.toFixed(2)} vs ${sp.offset.toFixed(2)}）`);
 }
 
 /* ─────────── 汇总 ─────────── */

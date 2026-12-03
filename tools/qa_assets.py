@@ -98,9 +98,13 @@ def _check_car(key: str) -> list[str]:
 
 
 def _check_texture(key: str) -> list[str]:
-    """检查无缝纹理；返回异常描述列表。"""
+    """检查无缝纹理；返回异常描述列表（文件缺失 = 跳过）。"""
     problems: list[str] = []
-    arr = _load_rgba(os.path.join(ASSETS_DIR, f"{key}.png"))[:, :, :3]
+    path = os.path.join(ASSETS_DIR, f"{key}.png")
+    if not os.path.exists(path):
+        print(f"[tex] {key}.png 不存在（已退役，跳过）")
+        return problems
+    arr = _load_rgba(path)[:, :, :3]
     h, w, _ = arr.shape
     # 接缝判据用比值：对边差 ÷ 图内相邻行/列差 ≈ 1 表示平铺连续性与纹理自身一致
     seam_v = float(np.abs(arr[0, :, :] - arr[-1, :, :]).mean())  # 上下边
@@ -297,12 +301,19 @@ def _check_fp() -> list[str]:
 
 
 def main() -> None:
-    """入口：跑全部检查，异常时 exit 1。"""
+    """入口：跑全部检查，异常时 exit 1。
+
+    位图素材（俯视车/纹理/装饰）已退役——游戏内全部改用 three.js 程序化
+    生成，相关目录缺失时跳过（仅 title.png 仍是必需位图）。
+    """
     problems: list[str] = []
-    for key in CAR_KEYS:
-        problems += _check_car(key)
-    for key in TEXTURE_KEYS:
-        problems += _check_texture(key)
+    if os.path.isdir(CARS_DIR):
+        for key in CAR_KEYS:
+            problems += _check_car(key)
+    else:
+        print("[cars] 目录不存在（已退役，程序化生成，跳过）")
+    problems += _check_texture("grass")
+    problems += _check_texture("asphalt")
     problems += _check_scenery()
     problems += _check_fp()
     t = Image.open(os.path.join(ASSETS_DIR, "title.png"))
