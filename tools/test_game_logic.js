@@ -331,6 +331,35 @@ section('碰撞物理');
   ok(Math.abs(p2.playerX - sp.offset) > 0.1, `玩家被弹出精灵横向范围（${p2.playerX.toFixed(2)} vs ${sp.offset.toFixed(2)}）`);
 }
 
+/* ─────────── 8. 发车格（双列、无视觉重叠、杆位最快） ─────────── */
+section('发车格');
+{
+  const trk = new G.SegmentTrack(G.TRACKS[0].recipe, G.TRACKS[0].mapWP);
+  const rc = new G.Race(trk);
+  rc.setup(G.CAR_DEFS[0], 'grid', 'normal');
+  const cars = [rc.player, ...rc.ais];
+  // 无视觉重叠：任意两车要么纵向隔开（≥ 车长 2086），要么横向错开（≥ 半路宽 0.5）
+  let overlap = 0, pairs = 0;
+  for (let a = 0; a < cars.length; a++) {
+    for (let b = a + 1; b < cars.length; b++) {
+      const za = cars[a].z !== undefined ? cars[a].z : cars[a].position;
+      const zb = cars[b].z !== undefined ? cars[b].z : cars[b].position;
+      const oa = cars[a].offset !== undefined ? cars[a].offset : cars[a].playerX;
+      const ob = cars[b].offset !== undefined ? cars[b].offset : cars[b].playerX;
+      pairs++;
+      let dz = Math.abs(za - zb);
+      if (Math.abs(dz - trk.length) < 2000) dz = trk.length - dz;   // 环形就近
+      if (dz < 2000 && Math.abs(oa - ob) < 0.5) overlap++;
+    }
+  }
+  ok(overlap === 0, `发车格无视觉重叠（${pairs} 对车，重叠 ${overlap}）`);
+  ok(rc.ais[0].aiBase > rc.ais[4].aiBase, `杆位最快（AI0 ${rc.ais[0].aiBase.toFixed(3)} > AI4 ${rc.ais[4].aiBase.toFixed(3)}）`);
+  // 玩家在末排且与 AI4 并排（同 z 不同 offset）
+  const pz = rc.player.position, az = rc.ais[4].z;
+  ok(Math.abs(pz - az) < 1, `玩家与 AI4 末排并排（Δz ${Math.abs(pz - az).toFixed(0)}）`);
+  ok(Math.abs(rc.player.playerX - rc.ais[4].offset) > 0.5, `并排横向错开（Δoffset ${Math.abs(rc.player.playerX - rc.ais[4].offset).toFixed(2)}）`);
+}
+
 /* ─────────── 汇总 ─────────── */
 console.log(`\n==== ${pass} 通过 / ${fail} 失败 ====`);
 process.exit(fail ? 1 : 0);

@@ -2083,23 +2083,22 @@ class Race {
     this.collideCd = 0;       // 玩家碰撞冷却（防重叠期间每帧刷事件/连环砍速）
   }
 
-  /** 组车：玩家 + 5 AI（AI 用剩余车型），发车格交错摆放。*/
+  /** 组车：玩家 + 5 AI，双列 F1 式发车格（行距 2200 > 车长 2086 防叠车）。*/
   setup(playerDef, playerName, difficulty) {
     const track = this.track;
     this.difficulty = difficulty;
     this.player = new PlayerCar(playerDef, true);
     this.player.name = playerName || '玩家';
-    this.player.placeGrid(track, 7, 0.42);          // 玩家最后一位
+    // 双列格：前排 z=L−600，二排 L−2800，末排 L−5000；玩家末排与 AI4 并排
+    const GRID_ROW = [600, 2800, 5000];
+    this.player.placeGrid(track, GRID_ROW[2] / SEG_LEN, -0.42);
     this.ais = [];
     const others = CAR_DEFS.filter(d => d.key !== playerDef.key);
     for (let i = 0; i < 5; i++) {
       const ai = new AICar(others[i % others.length], AI_NAMES[i]);
-      // 玩家前方 4.2~7.4 段交错：最近 AI 距玩家 ≥840 单位。旧配方 (6-i)*1.15
-      // 使 AI0 距玩家仅 20 单位——路段跨在相机上被精灵循环剔除（隐形）、
-      // AI1 在 250 单位处 billboard 占满整屏，倒计时视角全坏（实测 t03）
-      ai.z = track.length - (2.8 - i * 0.6) * SEG_LEN;
-      ai.offset = (i % 2 === 0 ? -1 : 1) * 0.42;
-      ai.aiBase = 0.90 + i * 0.022;
+      ai.z = track.length - GRID_ROW[i >> 1];
+      ai.offset = (i % 2 === 0 ? 1 : -1) * 0.42;
+      ai.aiBase = 0.988 - i * 0.022;   // 前排杆位最快（0.988），末排最慢（0.900）
       ai.speed = 0;
       ai.lap = -1;             // 与玩家同规则：发车格不算圈
       ai._lap0 = Math.floor(ai.z / track.length);   // 圈数锚点（与 PlayerCar._lap0 同语义）
