@@ -813,7 +813,7 @@ function bakeCarLOD(proto) {
   proto.updateMatrixWorld(true);
   const rootInv = new THREE.Matrix4().copy(proto.matrixWorld).invert();
   const mk = () => ({ p: [], n: [], c: [], i: [] });
-  const paint = mk(), misc = mk();
+  const paint = mk(), misc = mk(), glass = mk();
   const wheels = _WHEEL_NODES.map(() => ({ ...mk(), center: null }));
   const v = new THREE.Vector3();
 
@@ -829,7 +829,9 @@ function bakeCarLOD(proto) {
     }
     if (node.isMesh && !skip) {
       const mat = Array.isArray(node.material) ? node.material[0] : node.material;
-      const tgt = nw >= 0 ? wheels[nw] : ((mat && mat.name === 'Body_Color') ? paint : misc);
+      const tgt = nw >= 0 ? wheels[nw]
+        : (mat && mat.name === 'Body_Color') ? paint
+        : (mat && /glass/i.test(mat.name || '')) ? glass : misc;
       const g = node.geometry.clone();
       g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(rootInv, node.matrixWorld));
       const pa = g.attributes.position, na = g.attributes.normal, ia = g.index;
@@ -850,6 +852,7 @@ function bakeCarLOD(proto) {
   const build = (b, gridN, useColor) => {
     const d = decimateCluster(new Float32Array(b.p), new Float32Array(b.n),
       useColor ? new Float32Array(b.c) : null, new Uint32Array(b.i), gridN);
+    void 0;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(d.pos, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(d.nor, 3));
@@ -863,12 +866,25 @@ function bakeCarLOD(proto) {
     return g;
   };
 
+  const paintGeoTmp = build(paint, 132, false);
+  // 车漆两色渐变顶点色：底裙 0.72 → 车身上部 1.0（接地感，材质需 vertexColors）
+  {
+    const pa = paintGeoTmp.attributes.position;
+    const cols = new Float32Array(pa.count * 3);
+    for (let k = 0; k < pa.count; k++) {
+      const t2 = Math.max(0, Math.min(1, (pa.getY(k) - 0.16) / 0.42));
+      const b = 0.72 + 0.28 * t2;
+      cols[k * 3] = cols[k * 3 + 1] = cols[k * 3 + 2] = b;
+    }
+    paintGeoTmp.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+  }
   return {
-    paintGeo: build(paint, 132, false),
+    paintGeo: paintGeoTmp,
+    glassGeo: build(glass, 96, true),
     miscGeo: build(misc, 88, true),
     wheelGeos: wheels.map(w => build(w, 44, true)),
     miscMat: (() => {
-      const m = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.78, roughness: 0.38 });
+      const m = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.55, roughness: 0.5, envMapIntensity: 1.15 });
       m.userData.keep = true;
       return m;
     })(),
@@ -956,11 +972,19 @@ function glowTexture() {
 function carModelMesh(def) {
   if (!_carLOD) return proceduralCarMesh(def);
   const g = new THREE.Group();
-  // 漆面（每车独立材质着色）+ 杂件（共享顶点色材质）
+  // 漆面（每车独立材质着色；金属漆 0.62 + 清漆 1.0，底裙两色顶点渐变）
   g.add(new THREE.Mesh(_carLOD.paintGeo, new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(def.color), metalness: 0.9, roughness: 0.42,
-    clearcoat: 1.0, clearcoatRoughness: 0.06,
+    color: new THREE.Color(def.color), metalness: 0.62, roughness: 0.38,
+    clearcoat: 1.0, clearcoatRoughness: 0.06, envMapIntensity: 1.35,
+    vertexColors: !!_carLOD.paintGeo.attributes.color,
   })));
+  if (_carLOD.glassGeo) {
+    // 玻璃：不透明深色高光（内饰已从 LOD 裁掉，透明会看穿车身）
+    g.add(new THREE.Mesh(_carLOD.glassGeo, new THREE.MeshPhysicalMaterial({
+      color: 0x10141b, metalness: 0.1, roughness: 0.06,
+      clearcoat: 1.0, envMapIntensity: 1.6, vertexColors: false,
+    })));
+  }
   g.add(new THREE.Mesh(_carLOD.miscGeo, _carLOD.miscMat));
   // 轮组：几何已平移到轴心（userData.center），mesh 定位回轴心后 rotation.x 即绕轴滚动
   const wheels = [];
@@ -1016,10 +1040,21 @@ function buildEnvMap(renderer) {
   }
   skyGeo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
   s.add(new THREE.Mesh(skyGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
-  const sun = new THREE.Mesh(new THREE.SphereGeometry(6, 12, 8), new THREE.MeshBasicMaterial({ color: 0xfff0c8 }));
+  const sun = new THREE.Mesh(new THREE.SphereGeometry(9, 12, 8), new THREE.MeshBasicMaterial({ color: 0xfff6dc }));
   sun.position.set(-22, 14, 18);
   s.add(sun);
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshBasicMaterial({ color: 0x3a7430 }));
+  // 棚拍灯带 ×3（HDR 亮度 >1）：车漆清漆层反射出锐利高光条纹的关键
+  const strip = (w, h, x, y, z, it) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({
+      color: new THREE.Color(it, it * 0.98, it * 0.92) }));
+    m.position.set(x, y, z);
+    m.lookAt(0, 6, 0);
+    s.add(m);
+  };
+  strip(34, 6, -20, 22, 10, 3.6);
+  strip(34, 6, 22, 18, -12, 3.2);
+  strip(26, 5, 2, 24, -22, 2.8);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshBasicMaterial({ color: 0x6a7a55 }));
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = -6;
   s.add(ground);
@@ -1096,10 +1131,11 @@ async function loadAssets() {
     };
     _carLOD = {
       paintGeo: geo(D.paint),
+      glassGeo: D.glass ? geo(D.glass) : null,
       miscGeo: geo(D.misc),
       wheelGeos: D.wheels.map(geo),
       miscMat: (() => {
-        const m = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.78, roughness: 0.38 });
+        const m = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.55, roughness: 0.5, envMapIntensity: 1.15 });
         m.userData.keep = true;
         return m;
       })(),
@@ -1110,6 +1146,7 @@ async function loadAssets() {
       wheels: _carLOD.wheelGeos.map(tri),
       total: tri(_carLOD.paintGeo) + tri(_carLOD.miscGeo) + _carLOD.wheelGeos.reduce((s, w) => s + tri(w), 0),
     };
+    void window.__carLODStats.glass;
     window.__carProtoLoaded = true;   // E2E 可查：LOD 数据路径生效（非程序化兜底）
   } catch (e) { _carLOD = null; window.__carProtoLoaded = false; }   // 数据文件缺失/损坏 → 程序化兜底
   return { carViews: renderCarViews() };
