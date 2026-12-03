@@ -1205,6 +1205,9 @@ class Renderer3D {
       this.ok = true;
     } catch (e) { this.err = e; return; }   // WebGL 不可用 → 调用方兜底提示
     this.camera = new THREE.PerspectiveCamera(72, 1, 300, 130000);
+    this.lookYaw = 0;         // 拖拽环视偏移（指针事件维护，松开弹性回正）
+    this.lookPitch = 0;
+    this.dragging = false;
     this.scene = null;
     this.horizon = null;      // 天空穹顶/太阳/远山组（跟随相机 x/z，无限远错觉）
     this.carSprites = [];
@@ -1590,7 +1593,15 @@ class Renderer3D {
       CAMERA_HEIGHT + (shake > 0 ? (Math.random() - 0.5) * 34 * shake : 0),
       cam.z + (shake > 0 ? (Math.random() - 0.5) * 60 * shake : 0));
     this.camera.lookAt(look.x, CAMERA_HEIGHT - 40, look.z);
-    this.camera.rotation.z += -p.steerVis * 0.035;   // 转向轻微侧倾
+    // 拖拽环视：按住拖动偏转视角（偏移由 init 的指针事件维护），松开弹性回正
+    if (!this.dragging) {
+      const k = Math.min(1, 6.5 * (dt || 1 / 60));
+      this.lookYaw = (this.lookYaw || 0) * (1 - k);
+      this.lookPitch = (this.lookPitch || 0) * (1 - k);
+    }
+    this.camera.rotateY(this.lookYaw || 0);
+    this.camera.rotateX(this.lookPitch || 0);
+    this.camera.rotateZ(-p.steerVis * 0.035);   // 转向轻微侧倾
     // 速度 FOV（高速视野张开）
     const spd01 = clamp(p.speed / (MAX_SPEED * p.def.maxMul), 0, 1);
     this._fov = lerp(this._fov, 72 + 10 * spd01, Math.min(1, 6 * (dt || 1 / 60)));
@@ -2670,6 +2681,34 @@ let smokeFX = new SmokeFX();
     audio.setMuted(!audio.muted);
     showToast(audio.muted ? '已静音' : '声音已开启');
   };
+
+  // ── 比赛中拖拽环视：按住拖动旋转镜头，松开弹性回正 ──
+  // 覆盖画布是 pointer-events:none（事件穿透设计），绑 window 并过滤 UI 目标；
+  // pointer 统一鼠标/触屏
+  let camDrag = null;
+  window.addEventListener('pointerdown', e => {
+    if (race.state !== 'racing' && race.state !== 'countdown') return;
+    if (e.target && e.target.closest && e.target.closest('#touch-controls, .screen, #toast, #debug-overlay')) return;
+    camDrag = { x: e.clientX, y: e.clientY };
+    renderer3d.dragging = true;
+    document.body.style.cursor = 'grabbing';
+    e.preventDefault();
+  });
+  window.addEventListener('pointermove', e => {
+    if (!camDrag) return;
+    const dx = e.clientX - camDrag.x, dy = e.clientY - camDrag.y;
+    camDrag.x = e.clientX; camDrag.y = e.clientY;
+    // 拖动方向 = 视线移动方向：拖右看右（yaw−）、拖下看下（pitch−）
+    renderer3d.lookYaw = clamp((renderer3d.lookYaw || 0) - dx * 0.0042, -2.7, 2.7);
+    renderer3d.lookPitch = clamp((renderer3d.lookPitch || 0) - dy * 0.0032, -0.5, 0.45);
+  });
+  const endCamDrag = () => {
+    camDrag = null;
+    renderer3d.dragging = false;
+    document.body.style.cursor = '';
+  };
+  window.addEventListener('pointerup', endCamDrag);
+  window.addEventListener('pointercancel', endCamDrag);
 
   function togglePause() {
     if (race.state === 'racing' || race.state === 'countdown') {
