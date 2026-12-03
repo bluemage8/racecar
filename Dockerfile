@@ -1,7 +1,5 @@
-FROM python:3.12-slim
-WORKDIR /app
-COPY server.py README.md ./
-COPY web ./web
-COPY assets ./assets
-EXPOSE 8765
-CMD ["python", "server.py"]
+FROM nginx:alpine
+COPY index.html style.css game.js /usr/share/nginx/html/
+COPY lib /usr/share/nginx/html/lib
+COPY assets /usr/share/nginx/html/assets
+EXPOSE 80

@@ -1,27 +1,23 @@
 # 极速狂飙 · 第一视角网页赛车
 
-基于 Python 零依赖静态服务器 + three.js 真 3D 渲染的第一视角赛车游戏。
-FLUX.2 生成全部美术素材（车、纹理、装饰、标题），程序化绘制驾驶舱与仪表。
+**纯静态网页**（无后端/无构建/零依赖）+ three.js 真 3D 渲染的第一视角赛车游戏。
+Ferrari 458 官方车模 + 程序化装饰/驾驶舱，GitHub Pages 可直接托管。
 
 ## 运行
 
 ```
-python server.py            # 默认 http://localhost:8765
-python server.py --port 9000
+python -m http.server 8765     # 仓库根目录 → http://localhost:8765
 ```
+
+任何静态服务器都行（nginx / `npx serve` / VS Code Live Server）。
+直接双击 `index.html` 也能玩：file:// 下 3D 车模自动回退程序化拼装版，排行榜走 localStorage。
 
 ## 部署
 
-- **零依赖**：任何有 Python 3.8+ 的服务器直接跑，无构建步骤：
-
-```
-git clone https://github.com/bluemage8/racecar && cd racecar && python server.py
-```
-
-- 监听 `0.0.0.0:8765`（局域网可访问），`--port` 换端口
-- Windows 防火墙放行（管理员）：`New-NetFirewallRule -DisplayName racecar -Direction Inbound -Protocol TCP -LocalPort 8765 -Action Allow`
-- Docker：`docker build -t racecar . && docker run -d -p 8765:8765 racecar`
-- 排行榜数据持久化在 `leaderboard.json`（自动创建）；Docker 挂卷 `-v racecar-data:/app/leaderboard.json` 可保留
+- **GitHub Pages**：https://bluemage8.github.io/racecar/ （master 分支根目录即站点）
+- 任意静态托管：上传 `index.html` + `style.css` + `game.js` + `lib/` + `assets/` 即可
+- Docker：`docker build -t racecar . && docker run -d -p 8080:80 racecar`（nginx:alpine）
+- 排行榜：浏览器 localStorage 按赛道分别记录（静态站无共享后端，各设备独立）
 - 自适应画质：软件渲染/虚拟机自动关 MSAA 与草地纹理；硬件 GL 全开
 
 ## 玩法
@@ -39,29 +35,28 @@ git clone https://github.com/bluemage8/racecar && cd racecar && python server.py
 - **4 条赛道**（全部平路，选车屏可选，各有小地图缩略图）：
   极速环道（496 段，S 弯+发夹综合）、海湾环道（486 段，高速环道长直道）、
   都市技术场（404 段，连续弯道技术赛）、海岸大街（438 段，入门宽敞好开）。
-  排行榜按赛道分别记录（?track= 过滤）。
+  排行榜按赛道分别记录。
 
 ## 技术栈
 
 | 层 | 实现 |
 | --- | --- |
-| 服务器 | `server.py` 标准库静态服务器 + JSON 排行榜（持久化 `leaderboard.json`） |
-| 渲染 | three.js 真 3D（透视相机 + 赛道网格 + 距离雾，`web/lib/` 自托管） |
+| 托管 | 纯静态（GitHub Pages / 任意静态服务器 / nginx Docker）；排行榜 localStorage |
+| 渲染 | three.js 真 3D（透视相机 + 赛道网格 + 距离雾，`lib/` 自托管） |
 | 物理 | lane 坐标街机模型：离心外甩、手刹甩尾、草地减速 |
 | AI | 曲率前瞻限速 + 弯心走线 + 前车避让，难度系数 + 橡皮筋 |
 | 音效 | WebAudio 程序化引擎声（双锯齿 + 滤波）、打滑噪声、碰撞 |
-| 素材 | **全部 three.js 程序化生成**（装饰 InstancedMesh + 赛车顶点色模型 + 离屏快照），仅标题图是位图 |
+| 素材 | Ferrari 458 GLB（LOD 烘焙）+ three.js 程序化装饰/驾驶舱，仅标题图是位图 |
 
 ## 目录结构
 
 ```
-server.py              零依赖静态服务器 + 排行榜 API
-web/index.html         页面骨架（5 屏 + HUD + 触屏按键 + 双层画布）
-web/style.css          深色赛道主题
-web/game.js            游戏主体（赛道几何/物理/AI/程序化 3D 素材/渲染/音频/HUD）
-web/lib/three.min.js   three.js（自托管，离线可用）
-assets/title.png       标题图（唯一位图素材）
-tools/test_game_logic.js   node 逻辑测试 86 项（无浏览器）
+index.html             页面骨架（5 屏 + HUD + 触屏按键 + 双层画布）
+style.css              深色赛道主题
+game.js                游戏主体（赛道几何/物理/AI/3D 素材/渲染/音频/HUD/排行榜）
+lib/three.min.js       three.js + GLTF/DRACO 加载器（自托管，离线可用）
+assets/                Ferrari GLB（DRACO）+ 标题图
+tools/test_game_logic.js   node 逻辑测试 96 项（无浏览器）
 tools/test_logic_browser.py 无 node 环境的浏览器版逻辑测试（读 test_game_logic.js 注入 Chromium）
 tools/qa_assets.py         素材 QA（位图节已退役，title 检查保留）
 tools/gen_*.py process_assets.py regen_*.py clean_rear_blob.py

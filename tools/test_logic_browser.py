@@ -54,8 +54,9 @@ def main() -> int:
     from playwright.sync_api import sync_playwright
 
     script = build_test_script()
+    # 静态站：python -m http.server 直接伺服仓库根（index.html 在根）
     server = subprocess.Popen(
-        [sys.executable, os.path.join(ROOT, 'server.py'), '--port', str(PORT)],
+        [sys.executable, '-m', 'http.server', str(PORT), '--bind', '127.0.0.1'],
         cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     time.sleep(1.5)

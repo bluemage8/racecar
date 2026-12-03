@@ -1075,9 +1075,9 @@ async function loadAssets() {
   try {
     const loader = new THREE.GLTFLoader();
     const draco = new THREE.DRACOLoader();
-    draco.setDecoderPath('/lib/draco/');
+    draco.setDecoderPath('lib/draco/');
     loader.setDRACOLoader(draco);
-    const gltf = await loader.loadAsync('/assets/models/ferrari.glb');
+    const gltf = await loader.loadAsync('assets/models/ferrari.glb');
     _carProto = gltf.scene;
     _carLOD = bakeCarLOD(_carProto);   // 游戏 LOD：砍内饰 + 聚类简化 + 合并
     const tri = g => g.index ? g.index.count / 3 : g.attributes.position.count / 3;
@@ -2133,35 +2133,38 @@ function fmtBoardRow(rank, entry, me) {
   </div>`;
 }
 
+/* 排行榜（静态版）：localStorage 持久化，按赛道分别记录。
+ * 旧 server.py API 已退役——静态托管（GitHub Pages 等）无后端。 */
+const LB_KEY = 'racecar_leaderboard_v1';
+
+function lbLoad() {
+  try { return JSON.parse(localStorage.getItem(LB_KEY)) || []; }
+  catch (e) { return []; }
+}
+
 async function postLeaderboard(payload) {
   try {
-    const r = await fetch('/api/leaderboard', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (!r.ok) throw new Error(await r.text());
+    const list = lbLoad();
+    list.push(payload);
+    list.sort((a, b) => (a.totalTime || 1e9) - (b.totalTime || 1e9));
+    localStorage.setItem(LB_KEY, JSON.stringify(list.slice(0, 50)));
     return true;
   } catch (e) {
-    showToast('排行榜提交失败（服务器未启动？）');
+    showToast('排行榜保存失败（浏览器隐私模式？）');
     return false;
   }
 }
 
 async function showLeaderboard() {
   const list = $('board-list');
-  list.textContent = '加载中…';
-  try {
-    const r = await fetch('/api/leaderboard?track=' + encodeURIComponent(TRACKS[selectedTrack].key));
-    if (!r.ok) throw new Error('http ' + r.status);
-    const data = await r.json();
-    const rows = (data.list || []).map((e, i) => fmtBoardRow(i + 1, e, false)).join('');
-    list.innerHTML = rows
-      ? '<div class="res-row head"><span>名次</span><span></span><span>车手</span><span class="res-time">总时间</span><span class="res-time">最快圈</span></div>' + rows
-      : '暂无记录，快来创造第一个！';
-  } catch (e) {
-    list.textContent = '排行榜服务不可用（请先运行 python server.py）';
-  }
+  const key = TRACKS[selectedTrack].key;
+  const rows = lbLoad()
+    .filter(e => (e.track || 'sprint_circuit') === key)
+    .slice(0, 10)
+    .map((e, i) => fmtBoardRow(i + 1, e, false)).join('');
+  list.innerHTML = rows
+    ? '<div class="res-row head"><span>名次</span><span></span><span>车手</span><span class="res-time">总时间</span><span class="res-time">最快圈</span></div>' + rows
+    : '暂无记录，快来创造第一个！（本浏览器成绩）';
 }
 
 /* ══════════════════════════ 13. 主循环与启动 ══════════════════════════ */

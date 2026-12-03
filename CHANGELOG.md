@@ -2,6 +2,29 @@
 
 按时间倒序记录每次需求、实现与实测证据，供回顾开发过程。
 
+## 本次改动记录 (refactor: 改成纯静态网页 —— 排行榜 localStorage + GitHub Pages)
+
+- **需求**：用户"改成静态网页"。
+- **实现**：
+  ① 排行榜去后端：`postLeaderboard`/`showLeaderboard` 改读写
+  `localStorage`（键 racecar_leaderboard_v1，按 track 过滤、总时间排序、
+  上限 50 条/展示 10 条）；server.py 的 JSON API 退役并删除；
+  ② 路径全相对化：`/assets/…`、`/lib/…` → `assets/…`、`lib/…`
+  （GitHub Pages 子路径托管必须相对）；
+  ③ 目录平铺：web/* 移到仓库根（index.html/style.css/game.js/lib/），
+  根即站点——Pages 直接服务 master/，本地 `python -m http.server` 同 URL；
+  ④ 本地服务切换：server.py 进程已停，8765 端口改为
+  `python -m http.server`（root/game.js/glb/draco 全 200 验证）；
+  ⑤ test_logic_browser.py 改用 http.server；Dockerfile 改 nginx:alpine；
+  README 运行/部署/技术栈/目录全面改静态版。
+- **file:// 直开兼容**：GLB fetch 失败自动回退程序化车模（既有兜底）。
+- **实测证据**（全部通过）：
+  - 排行榜流程 E2E：postLeaderboard 写 localStorage → 榜单渲染 →
+    按赛道过滤（其它赛道空）→ 0 控制台错误；
+  - 逻辑测试 96/96、E2E 14 项、二场次循环全过（静态服务下）。
+- **代价说明**：排行榜从"服务器共享"变"各浏览器独立"（静态托管的固有
+  限制）；旧 server.py 的 7 条历史成绩未迁移（单机数据，弃）。
+
 ## 本次改动记录 (fix: 画面卡顿严重 —— VirtualBox 软渲染性能优化，5.7× 减面)
 
 - **需求**：用户"画面卡顿严重"。

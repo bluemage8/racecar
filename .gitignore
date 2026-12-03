@@ -1,9 +1,6 @@
-# Python
+# 静态站（无后端）：排行榜在浏览器 localStorage
 __pycache__/
 *.pyc
-
-# 运行时数据（服务器自动创建，fail-open 空榜单）
-leaderboard.json
 
 # 生成管线工作状态与中间产物（可由 tools/ 管线重新生成）
 tools/.fp_picks.json
@@ -13,7 +10,6 @@ tools/_*.txt
 tools/_rear_blob_backup/
 tools/_browser_shots/
 tools/_*.png
-web/game.topview.bak.js
 assets/raw/
 assets/raw_fp/
 assets/raw_fp2/
