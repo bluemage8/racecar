@@ -1766,6 +1766,17 @@ function placeScenery(track) {
       const side = rnd() < 0.5 ? -1 : 1;
       tryPlace(seg, 'tree', side * (3.8 + rnd() * 1.8), 2400 + rnd() * 1400);
     }
+    // 深景森林带（与远车可见纵深匹配）：横向 1.4~2.2 万连成树墙，
+    // 填补树带（~1.2 万）与山环（4.6 万）之间的空草地带
+    if (rnd() < 0.25) {
+      const side = rnd() < 0.5 ? -1 : 1;
+      tryPlace(seg, 'tree', side * (6.5 + rnd() * 3.5), 3600 + rnd() * 1600);
+    }
+    // 超远巨树剪影带：横向 2.2~3 万，重雾里衔接远山轮廓
+    if (rnd() < 0.10) {
+      const side = rnd() < 0.5 ? -1 : 1;
+      tryPlace(seg, 'tree', side * (10 + rnd() * 4), 5200 + rnd() * 1800);
+    }
   }
   return track;
 }
