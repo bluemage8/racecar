@@ -737,12 +737,15 @@ function mergeParts(parts) {
 
 /** 单位尺寸装饰网格（宽≈1、底 y=0；实例化时按 sp.size 缩放）。*/
 function buildSceneryGeos() {
+  const treeOf = (c1, c2) => mergeParts([
+    { geo: new THREE.CylinderGeometry(0.05, 0.08, 0.62, 6), color: 0x6f4d33, pos: [0, 0.31, 0], vary: 0.14 },
+    { geo: new THREE.IcosahedronGeometry(0.48, 1), color: c1, pos: [0, 0.95, 0], vary: 0.26, warp: 0.18 },
+    { geo: new THREE.IcosahedronGeometry(0.34, 1), color: c2, pos: [0.06, 1.34, 0], vary: 0.26, warp: 0.18 },
+  ]);
   return {
-    tree: mergeParts([
-      { geo: new THREE.CylinderGeometry(0.05, 0.08, 0.62, 6), color: 0x6f4d33, pos: [0, 0.31, 0], vary: 0.14 },
-      { geo: new THREE.IcosahedronGeometry(0.48, 1), color: 0x4e8f3a, pos: [0, 0.95, 0], vary: 0.26, warp: 0.18 },
-      { geo: new THREE.IcosahedronGeometry(0.34, 1), color: 0x448235, pos: [0.06, 1.34, 0], vary: 0.26, warp: 0.18 },
-    ]),
+    tree: treeOf(0x4e8f3a, 0x448235),        // 常绿
+    treeYg: treeOf(0x8a9a3a, 0x77872e),      // 黄绿
+    treeAu: treeOf(0xc27a35, 0xa8552a),      // 秋色（落日下的暖树）
     bush: mergeParts([
       { geo: new THREE.IcosahedronGeometry(0.30, 1), color: 0x478a38, pos: [0, 0.26, 0], vary: 0.24, warp: 0.2 },
       { geo: new THREE.IcosahedronGeometry(0.24, 1), color: 0x3f7d31, pos: [0.26, 0.2, 0.08], vary: 0.24, warp: 0.2 },
@@ -751,8 +754,8 @@ function buildSceneryGeos() {
       { geo: new THREE.IcosahedronGeometry(0.03, 0), color: 0xe2654d, pos: [-0.2, 0.36, -0.1] },
     ]),
     rock: mergeParts([
-      { geo: new THREE.IcosahedronGeometry(0.42, 1), color: 0x8d9094, pos: [0, 0.24, 0], scale: [1, 0.72, 0.9], vary: 0.16, warp: 0.3 },
-      { geo: new THREE.IcosahedronGeometry(0.2, 1), color: 0x7c8085, pos: [0.3, 0.1, 0.18], scale: [1, 0.6, 1], vary: 0.16, warp: 0.3 },
+      { geo: new THREE.IcosahedronGeometry(0.42, 1), color: 0x96887e, pos: [0, 0.24, 0], scale: [1, 0.72, 0.9], vary: 0.16, warp: 0.3 },
+      { geo: new THREE.IcosahedronGeometry(0.2, 1), color: 0x857a70, pos: [0.3, 0.1, 0.18], scale: [1, 0.6, 1], vary: 0.16, warp: 0.3 },
       { geo: new THREE.IcosahedronGeometry(0.16, 1), color: 0x53743a, pos: [-0.18, 0.3, -0.08], scale: [1, 0.45, 1], vary: 0.2 },
     ]),
   };
@@ -1005,9 +1008,10 @@ function buildEnvMap(renderer) {
   const pos = skyGeo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const y = pos.getY(i) / 50;
-    const c = y >= 0.15
-      ? _mixUnit(_rgbToUnit(SKY_MID_RGB), _rgbToUnit(SKY_ZENITH_RGB), Math.min(1, (y - 0.15) / 0.85))
-      : _rgbToUnit(SKY_FOG_RGB);
+    const u = k => _rgbToUnit(k);
+    const c = y >= 0.26 ? _mixUnit(u(SKY_MID_RGB), u(SKY_ZENITH_RGB), Math.min(1, (y - 0.26) / 0.74))
+      : y >= 0.07 ? _mixUnit(u(SKY_BAND_RGB), u(SKY_MID_RGB), (y - 0.07) / 0.19)
+      : _mixUnit(u(SKY_FOG_RGB), u(SKY_BAND_RGB), y / 0.07);
     cols.push(c[0], c[1], c[2]);
   }
   skyGeo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
@@ -1113,11 +1117,12 @@ async function loadAssets() {
 
 /* ══════════════════════════ 9. three.js 真 3D 渲染 ══════════════════════════ */
 
-// 黄昏配色（沿用伪 3D 版 renderSky/renderSegment 的调色板，视觉延续）
-const SKY_FOG_RGB = [199, 138, 75];   // 雾色/地平线暖色 #c78a4b（与旧 fogColor 混合目标一致）
-const SKY_MID_RGB = [39, 68, 110];    // 天空中层 #27446e
-const SKY_ZENITH_RGB = [14, 26, 51];  // 天顶 #0e1a33
-const GRASS_COLOR = 0x3a7430;
+// 浓艳黄昏调色板：地平线落日橙 → 桃红带 → 靛蓝 → 深蓝天顶
+const SKY_FOG_RGB = [255, 150, 82];   // 雾色/地平线落日橙（远景全部融进晚霞）
+const SKY_BAND_RGB = [235, 98, 122];  // 落日桃红带（地平线上方第一层）
+const SKY_MID_RGB = [58, 84, 156];    // 靛蓝中层
+const SKY_ZENITH_RGB = [8, 18, 44];   // 天顶深蓝
+const GRASS_COLOR = 0x3f8033;
 // 路面分层 y（避免深度冲突，间隔对 2200 半宽尺度不可见）
 const Y_ROAD = 0, Y_RUMBLE = 3, Y_DASH = 6, Y_START = 9, Y_SHADOW = 12, Y_GRASS = -8;
 
@@ -1188,9 +1193,9 @@ class Renderer3D {
     scene.fog = new THREE.Fog(new THREE.Color(SKY_FOG_RGB[0], SKY_FOG_RGB[1], SKY_FOG_RGB[2]), 10000, 84000);
     this.scene = scene;
 
-    // ── 光照（Lambert 装饰/车用；路面/天空/远山是平涂 basic 不受影响）──
-    scene.add(new THREE.HemisphereLight(0xfff1d8, 0x55684a, 0.95));
-    const dl = new THREE.DirectionalLight(0xffd9a8, 0.8);
+    // ── 光照（暖金主光 + 饱和天光；Lambert 装饰/车用，路面/天空平涂不受影响）──
+    scene.add(new THREE.HemisphereLight(0xffd2a8, 0x4a6a3d, 0.95));
+    const dl = new THREE.DirectionalLight(0xffc27d, 0.85);
     dl.position.set(-2600, 5000, 3600);   // 与太阳方位大致一致
     scene.add(dl);
     // 车漆反射环境（PMREM，按渲染器缓存；材质释放随场景，贴图随渲染器）
@@ -1205,49 +1210,93 @@ class Renderer3D {
     const skyGeo = new THREE.SphereGeometry(60000, 24, 12);
     const skyCol = [];
     const pa = skyGeo.attributes.position;
-    const fogU = _rgbToUnit(SKY_FOG_RGB), midU = _rgbToUnit(SKY_MID_RGB), zenU = _rgbToUnit(SKY_ZENITH_RGB);
+    const fogU = _rgbToUnit(SKY_FOG_RGB), bandU = _rgbToUnit(SKY_BAND_RGB),
+          midU = _rgbToUnit(SKY_MID_RGB), zenU = _rgbToUnit(SKY_ZENITH_RGB);
     for (let i = 0; i < pa.count; i++) {
       const y = pa.getY(i) / 60000;
       let c;
-      if (y >= 0.12) c = _mixUnit(midU, zenU, (y - 0.12) / 0.88);
-      else if (y >= 0) c = _mixUnit(fogU, midU, y / 0.12);
+      if (y >= 0.26) c = _mixUnit(midU, zenU, (y - 0.26) / 0.74);
+      else if (y >= 0.07) c = _mixUnit(bandU, midU, (y - 0.07) / 0.19);
+      else if (y >= 0) c = _mixUnit(fogU, bandU, y / 0.07);
       else c = fogU;
       skyCol.push(c[0], c[1], c[2]);
     }
     skyGeo.setAttribute('color', new THREE.Float32BufferAttribute(skyCol, 3));
-    const skyMesh = new THREE.Mesh(skyGeo, new THREE.MeshBasicMaterial({
-      vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false, depthTest: false,
-    }));
+    let skyMat;
+    if (!this.softwareGL) {
+      // 硬件 GL：渐变 + 星空烘焙进贴图（软渲染逐像素采样太贵，走顶点渐变）
+      const sc = document.createElement('canvas');
+      sc.width = 1024; sc.height = 512;
+      const sg2 = sc.getContext('2d');
+      const lin = sg2.createLinearGradient(0, 0, 0, 512);
+      lin.addColorStop(0, '#08122c');       // 天顶深蓝（canvas 顶 = 球顶）
+      lin.addColorStop(0.42, '#3a549c');
+      lin.addColorStop(0.72, '#eb627a');
+      lin.addColorStop(1, '#ff9652');       // 地平线落日橙
+      sg2.fillStyle = lin;
+      sg2.fillRect(0, 0, 1024, 512);
+      const srnd = mulberry32(20261225);
+      for (let i = 0; i < 520; i++) {       // 星空（上 60%，避开左右接缝）
+        const x = 14 + srnd() * 996, y = srnd() * 300;
+        const a = 0.35 + srnd() * 0.65, r2 = srnd() < 0.08 ? 1.6 : 0.9;
+        sg2.fillStyle = `rgba(255,255,255,${a.toFixed(2)})`;
+        sg2.beginPath(); sg2.arc(x, y, r2, 0, Math.PI * 2); sg2.fill();
+      }
+      const skyTex = new THREE.CanvasTexture(sc);
+      skyMat = new THREE.MeshBasicMaterial({
+        map: skyTex, side: THREE.BackSide, fog: false, depthWrite: false, depthTest: false,
+      });
+    } else {
+      skyMat = new THREE.MeshBasicMaterial({
+        vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false, depthTest: false,
+      });
+    }
+    const skyMesh = new THREE.Mesh(skyGeo, skyMat);
     skyMesh.renderOrder = -10;
     horizon.add(skyMesh);
 
-    // 太阳（低垂暖色光晕，程序化径向渐变贴图）
+    // 太阳（低垂落日：亮核 + 两层加色光晕，程序化径向渐变贴图）
     const sunCanvas = document.createElement('canvas');
     sunCanvas.width = sunCanvas.height = 128;
     const sg = sunCanvas.getContext('2d');
-    const grad = sg.createRadialGradient(64, 64, 8, 64, 64, 64);
-    grad.addColorStop(0, 'rgba(255,207,126,1)');
-    grad.addColorStop(0.25, 'rgba(255,190,90,0.85)');
-    grad.addColorStop(1, 'rgba(255,190,90,0)');
+    const grad = sg.createRadialGradient(64, 64, 6, 64, 64, 64);
+    grad.addColorStop(0, 'rgba(255,240,210,1)');
+    grad.addColorStop(0.22, 'rgba(255,200,110,0.9)');
+    grad.addColorStop(1, 'rgba(255,160,80,0)');
     sg.fillStyle = grad;
     sg.fillRect(0, 0, 128, 128);
+    const sunTex = threeTex(sunCanvas);
     const sun = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: threeTex(sunCanvas), transparent: true, fog: false, depthWrite: false, depthTest: false,
+      map: sunTex, transparent: true, fog: false, depthWrite: false, depthTest: false,
+      blending: THREE.AdditiveBlending,
     }));
-    sun.scale.set(15000, 15000, 1);
+    sun.scale.set(19000, 19000, 1);
     sun.position.set(Math.cos(2.35) * 56000, 4200, Math.sin(2.35) * 56000);
     sun.renderOrder = -9;
     horizon.add(sun);
+    // 大范围暖色光晕（加色混合，营造整片晚霞亮区）
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: sunTex, transparent: true, fog: false, depthWrite: false, depthTest: false,
+      blending: THREE.AdditiveBlending, opacity: 0.32,
+    }));
+    halo.scale.set(46000, 30000, 1);
+    halo.position.copy(sun.position);
+    halo.renderOrder = -9;
+    horizon.add(halo);
 
     // 两层远山剪影环（正弦叠加轮廓，雾豁免 + 预混大气透视色，与旧 renderSky 同款）
-    const mtnRing = (radius, amp, color, seed) => {
-      const N = 128, pos = [], idx = [];
+    // 两层远山剪影环：紫蓝底 + 暖色山顶渐变（逆光落日氛围，顶点色）
+    const mtnRing = (radius, amp, colBottom, colTop, seed) => {
+      const N = 128, pos = [], col = [], idx = [];
       const noise = t => Math.sin(t) * 0.5 + Math.sin(t * 2.3 + seed * 2) * 0.3 + Math.sin(t * 4.1 + seed * 3) * 0.2;
+      const cb = new THREE.Color(colBottom), ct = new THREE.Color(colTop);
       for (let i = 0; i <= N; i++) {
         const a = (i / N) * Math.PI * 2;
         const h = (0.55 + 0.45 * noise(a * 3 + seed)) * amp;
         pos.push(Math.cos(a) * radius, -300, Math.sin(a) * radius);
         pos.push(Math.cos(a) * radius, h, Math.sin(a) * radius);
+        col.push(cb.r, cb.g, cb.b);
+        col.push(ct.r, ct.g, ct.b);
       }
       for (let i = 0; i < N; i++) {
         const b = i * 2;
@@ -1255,11 +1304,12 @@ class Renderer3D {
       }
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
       g.setIndex(idx);
-      return new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color, fog: false, side: THREE.DoubleSide }));
+      return new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide }));
     };
-    horizon.add(mtnRing(55000, 2600, 0x7f6a5b, 1.7));
-    horizon.add(mtnRing(46000, 3400, 0x5f5d62, 4.2));
+    horizon.add(mtnRing(55000, 2600, 0x46386e, 0xd4704e, 1.7));   // 远山：雾感紫 + 暖顶
+    horizon.add(mtnRing(46000, 3400, 0x2c2850, 0x94495a, 4.2));   // 近山：更深紫蓝
 
     // ── 黄昏云带（程序化软云贴图 sprite，地平线组内跟随相机） ──
     const cc = document.createElement('canvas');
@@ -1269,9 +1319,9 @@ class Renderer3D {
     for (let i = 0; i < 9; i++) {
       const x = 40 + crnd() * 176, y = 40 + crnd() * 55, r = 22 + crnd() * 34;
       const grd = cg.createRadialGradient(x, y, 2, x, y, r);
-      grd.addColorStop(0, 'rgba(255,224,190,0.55)');
-      grd.addColorStop(0.6, 'rgba(232,190,160,0.28)');
-      grd.addColorStop(1, 'rgba(210,170,150,0)');
+      grd.addColorStop(0, 'rgba(255,186,150,0.6)');
+      grd.addColorStop(0.6, 'rgba(240,130,140,0.32)');
+      grd.addColorStop(1, 'rgba(200,100,130,0)');
       cg.fillStyle = grd;
       cg.beginPath(); cg.arc(x, y, r, 0, Math.PI * 2); cg.fill();
     }
@@ -1336,7 +1386,7 @@ class Renderer3D {
       if (colArr) for (let k = 0; k < 4; k++) colArr.push(c[0], c[1], c[2]);
       I.push(vi, vi + 1, vi + 2, vi + 1, vi + 3, vi + 2);
     };
-    const C_ROAD = [[0.42, 0.44, 0.47], [0.40, 0.42, 0.45]];      // #6b7078 / #656a72
+    const C_ROAD = [[0.47, 0.49, 0.54], [0.39, 0.41, 0.47]];      // 略冷沥青 + 更高交替对比
     const C_RUMBLE = [[0.78, 0.25, 0.18], [0.91, 0.93, 0.94]];    // #c8402e / #e8ecef
     for (let i = 0; i < n; i++) {
       const j = (i + 1) % (n + 1);
@@ -1386,10 +1436,15 @@ class Renderer3D {
       for (let k = 0; k < 12; k++) shIdx.push(vi, vi + 1 + k, vi + 2 + k);
     };
     const geos = buildSceneryGeos();
-    const lists = { tree: [], bush: [], rock: [] };
+    const lists = { tree: [], treeYg: [], treeAu: [], bush: [], rock: [] };
+    const vRnd = mulberry32(909090);   // 树色系抽取（与 placeScenery 种子独立）
     for (const seg of track.segments) {
       for (const sp of seg.sprites) {
-        lists[sp.type].push({ seg, sp });
+        // 树按色系分桶：70% 常绿 / 18% 黄绿 / 12% 秋色
+        const key = sp.type === 'tree'
+          ? (vRnd() < 0.70 ? 'tree' : (vRnd() < 0.42 ? 'treeYg' : 'treeAu'))
+          : sp.type;
+        lists[key].push({ seg, sp });
         const w = track.worldAt(seg.index * SEG_LEN, sp.offset);
         pushShadow(w.x, w.z, w.rx, w.rz, sp.size * 0.40, sp.size * 0.22);
       }
@@ -1397,7 +1452,7 @@ class Renderer3D {
     const iRnd = mulberry32(424242);
     const M4 = new THREE.Matrix4(), Q4 = new THREE.Quaternion(), E4 = new THREE.Euler(),
           V3 = new THREE.Vector3(), S3 = new THREE.Vector3(), C3 = new THREE.Color();
-    for (const type of ['tree', 'bush', 'rock']) {
+    for (const type of ['tree', 'treeYg', 'treeAu', 'bush', 'rock']) {
       const list = lists[type];
       if (!list.length) continue;
       const inst = new THREE.InstancedMesh(geos[type],
@@ -1507,6 +1562,14 @@ class Renderer3D {
       this.camera.updateProjectionMatrix();
     }
     this.horizon.position.set(cam.x, 0, cam.z);
+    // 太阳屏幕投影（供 2D 镜头光斑层）：地平线组只随相机平移，太阳世界位 = 组位 + 本地位
+    if (!this._sunV) this._sunV = new THREE.Vector3();
+    this._sunV.set(Math.cos(2.35) * 56000, 4200, Math.sin(2.35) * 56000)
+      .add(this.horizon.position).project(this.camera);
+    this.sunNdc = {
+      x: this._sunV.x, y: this._sunV.y,
+      vis: this._sunV.z < 1 && Math.abs(this._sunV.x) < 1.15 && Math.abs(this._sunV.y) < 1.15,
+    };
     for (let i = 0; i < race.ais.length && i < this.carSprites.length; i++) {
       const ai = race.ais[i], m = this.carSprites[i];
       const w = track.worldAt(ai.z, ai.offset);
@@ -2498,13 +2561,36 @@ let smokeFX = new SmokeFX();
     } else {
       // WebGL 不可用降级：铺雾色底防止残影
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = 'rgb(199,138,75)';
+      ctx.fillStyle = 'rgb(255,150,82)';
       ctx.fillRect(0, 0, VW, VH);
     }
 
-    // 2D 覆盖层：速度线 + 驾驶舱（透明画布叠在 WebGL 之上）
+    // 2D 覆盖层：速度线 + 镜头光斑 + 驾驶舱（透明画布叠在 WebGL 之上）
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, VW, VH);
+    // 太阳镜头光斑（加色横贯光带 + 两个幽灵圆，太阳可见时）
+    const sn = renderer3d.sunNdc;
+    if (sn && sn.vis) {
+      const sx = (sn.x * 0.5 + 0.5) * VW, sy = (1 - (sn.y * 0.5 + 0.5)) * VH;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const fw = VW * 0.42, fh = 7;
+      const fg = ctx.createLinearGradient(sx - fw, sy, sx + fw, sy);
+      fg.addColorStop(0, 'rgba(255,170,110,0)');
+      fg.addColorStop(0.5, 'rgba(255,205,150,0.30)');
+      fg.addColorStop(1, 'rgba(255,170,110,0)');
+      ctx.fillStyle = fg;
+      ctx.fillRect(sx - fw, sy - fh, fw * 2, fh * 2);
+      for (const [k, r, a] of [[-0.55, 9, 0.14], [-1.15, 15, 0.09]]) {
+        const gx = sx + (sx - VW / 2) * k, gy = sy + (sy - VH / 2) * k;
+        const gg2 = ctx.createRadialGradient(gx, gy, 1, gx, gy, r * 2);
+        gg2.addColorStop(0, `rgba(255,190,130,${a})`);
+        gg2.addColorStop(1, 'rgba(255,190,130,0)');
+        ctx.fillStyle = gg2;
+        ctx.beginPath(); ctx.arc(gx, gy, r * 2, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
     speedLines.draw(ctx, VW, VH);
     impactFX.draw(ctx, VW, VH);
     smokeFX.draw(ctx);
