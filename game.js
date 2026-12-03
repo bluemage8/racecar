@@ -1578,7 +1578,8 @@ class Renderer3D {
       if (v && v.rear) {
         far = new THREE.Sprite(new THREE.SpriteMaterial({ map: threeTex(v.rear), transparent: true }));
         far.center.set(0.5, 0);
-        far.scale.set(1150, 1150 * (v.rear.height / v.rear.width), 1);
+        far.userData.aspect = v.rear.height / v.rear.width;
+        far.scale.set(1150, 1150 * far.userData.aspect, 1);
         far.visible = false;
         this.scene.add(far);
       }
@@ -1632,6 +1633,16 @@ class Renderer3D {
       x: this._sunV.x, y: this._sunV.y,
       vis: this._sunV.z < 1 && Math.abs(this._sunV.x) < 1.15 && Math.abs(this._sunV.y) < 1.15,
     };
+    // 最近 3 辆允许 3D 模型（按环形距离排序；其余 billboard——软渲染恒定开销）
+    const dzAbs = race.ais.map((ai, k) => {
+      let d = (ai.z % track.length) - p.position;
+      if (d > track.length / 2) d -= track.length;
+      if (d < -track.length / 2) d += track.length;
+      return { k, d: Math.abs(d) };
+    });
+    dzAbs.sort((a, b) => a.d - b.d);
+    const modelOK = new Set();
+    for (let j = 0; j < Math.min(3, dzAbs.length); j++) modelOK.add(dzAbs[j].k);
     for (let i = 0; i < race.ais.length && i < this.carSprites.length; i++) {
       const ai = race.ais[i], m = this.carSprites[i];
       const w = track.worldAt(ai.z, ai.offset);
@@ -1651,19 +1662,23 @@ class Renderer3D {
         for (const s of gm) s.opacity = op;
       }
       this.carShadows[i].position.set(w.x, Y_SHADOW, w.z);
-      // 远距 LOD：>5500 单位切快照 billboard（软渲染/VM 下省大量三角形）
+      // 远距 LOD：距离阈值（迟滞 8500/7500）+ 最近 3 辆上限（软渲染恒定开销）。
+      // 其余车用快照 billboard（随距离放大抗雾），远处仍清晰可辨
       let dzR = (ai.z % track.length) - p.position;
       if (dzR > track.length / 2) dzR -= track.length;
       if (dzR < -track.length / 2) dzR += track.length;
-      // 远距 LOD 迟滞：near→far 超过 6200 才切，far→near 需回到 5200 内
-      // （无迟滞时距离在阈值附近抖动 → 3D/billboard 来回闪切）
-      const near = m.visible ? Math.abs(dzR) < 6200 : Math.abs(dzR) < 5200;
+      const near = modelOK.has(i) && (m.visible ? Math.abs(dzR) < 8500 : Math.abs(dzR) < 7500);
       m.visible = near;
       this.carShadows[i].visible = near;
       const far = this.carFarSprites && this.carFarSprites[i];
       if (far) {
         far.visible = !near;
-        if (!near) far.position.set(w.x, 0, w.z);
+        if (!near) {
+          far.position.set(w.x, 0, w.z);
+          // 远距尺寸补偿：随距离放大（上限 1.9×）——对抗雾衰减，远车可辨识更久
+          const boost = Math.min(1.9, 1 + Math.abs(dzR) / 70000);
+          far.scale.set(1150 * boost, 1150 * far.userData.aspect * boost, 1);
+        }
       }
     }
   }
@@ -2089,16 +2104,17 @@ class Race {
     this.difficulty = difficulty;
     this.player = new PlayerCar(playerDef, true);
     this.player.name = playerName || '玩家';
-    // 双列格：前排 z=L−600，二排 L−2800，末排 L−5000；玩家末排与 AI4 并排
-    const GRID_ROW = [600, 2800, 5000];
-    this.player.placeGrid(track, GRID_ROW[2] / SEG_LEN, -0.42);
+    // 双列格放在起点线后方的发车直道上（线前是弯道出口，实测 20~118° 偏差；
+    // 线后 6600 内各赛道偏差 ≤16°）。玩家压线（+600），杆位最前（+6600）
+    const GRID_ROW = [600, 3600, 6600];
+    this.player.placeGrid(track, -GRID_ROW[0] / SEG_LEN, -0.42);
     this.ais = [];
     const others = CAR_DEFS.filter(d => d.key !== playerDef.key);
     for (let i = 0; i < 5; i++) {
       const ai = new AICar(others[i % others.length], AI_NAMES[i]);
-      ai.z = track.length - GRID_ROW[i >> 1];
+      ai.z = GRID_ROW[2 - (i >> 1)];   // i=0,1 杆位排最前；i=4 与玩家并排压线
       ai.offset = (i % 2 === 0 ? 1 : -1) * 0.42;
-      ai.aiBase = 0.988 - i * 0.022;   // 前排杆位最快（0.988），末排最慢（0.900）
+      ai.aiBase = 1.010 - i * 0.022;   // 杆位 1.010 → 末排 0.922（整体提速 2.2%）
       ai.speed = 0;
       ai.lap = -1;             // 与玩家同规则：发车格不算圈
       ai._lap0 = Math.floor(ai.z / track.length);   // 圈数锚点（与 PlayerCar._lap0 同语义）
@@ -2348,7 +2364,8 @@ let smokeFX = new SmokeFX();
     const pt = track.pts[seg.index];
     return { pos: Math.round(p.position), spd: Math.round(p.speed), lap: p.lap,
       x: +p.playerX.toFixed(2), grass: p.onGrass ? 1 : 0, segIdx: seg.index,
-      curve: +seg.curve.toFixed(2), wx: Math.round(pt.x), wz: Math.round(pt.z) };
+      curve: +seg.curve.toFixed(2), wx: Math.round(pt.x), wz: Math.round(pt.z),
+      state: race.state, cd: +race.countdown.toFixed(2) };
   };
 
   // 玩家代驾：复用 computeAI 的 vTarget/offsetTarget
