@@ -508,13 +508,20 @@ function computeAI(car, track, others, speedFactor, isLaneCar) {
   let vTarget = MAX_SPEED * car.def.maxMul * speedFactor;
   vTarget *= clamp(1 - curveAhead * AI_CURVE_K, AI_CURVE_MIN, 1);
 
-  // 走线：弯道切内侧（curve 正=右弯，内侧 offset 为正），直道回中
+  // 走线：弯道切内侧（curve 正=右弯，内侧 offset 为正），直道回中。
+  // 逐段 curve 是台阶函数——用前后段加权平均平滑（否则走线逐段折线化）
   const seg = track.findSegment(absZOf(car));
-  let offsetTarget = clamp(seg.curve * 0.14, -0.55, 0.55);
+  const n = track.n;
+  let cSum = 0;
+  for (let k = -6; k <= 12; k++) cSum += track.segments[(seg.index + k + n) % n].curve;
+  let offsetTarget = clamp((cSum / 19) * 0.14, -0.55, 0.55);
 
-  // 前方障碍（玩家或其他 AI）：限速 + 让线
+  // 前方障碍（玩家或其他 AI）：限速 + 让线。
+  // 让线迟滞：进入带宽 0.52，退出带宽 0.64——防边界抖动造成的蛇形摆振
   const myZ = absZOf(car);
   const myOff = car.z != null ? car.offset : car.playerX;
+  const avoiding = !!car._avoid;
+  let avoidingNow = false;
   for (const o of others) {
     if (o === car) continue;
     let dz = absZOf(o) - myZ;
@@ -523,7 +530,9 @@ function computeAI(car, track, others, speedFactor, isLaneCar) {
     if (dz > track.length / 2) dz -= track.length;
     if (dz > 0 && dz < 1400) {
       const oOff = o.z != null ? o.offset : o.playerX;
-      if (Math.abs(oOff - myOff) < 0.52) {
+      const band = avoiding ? 0.64 : 0.52;
+      if (Math.abs(oOff - myOff) < band) {
+        avoidingNow = true;
         vTarget = Math.min(vTarget, (o.speed || 0) * 0.92);
         // 让到障碍另一侧走线（障碍序号奇偶定侧，避免高频抖动；沿用俯视版经验）
         const side = (others.indexOf(o) % 2) ? 1 : -1;
@@ -531,17 +540,22 @@ function computeAI(car, track, others, speedFactor, isLaneCar) {
       }
     }
   }
+  car._avoid = avoidingNow;
   return { vTarget, offsetTarget };
 }
 
 /** AI 车/玩家代驾共用的推进（lane 车直接朝目标收敛，不吃 input 结构）。*/
 function driveLaneCar(car, track, others, speedFactor, dt) {
   const { vTarget, offsetTarget } = computeAI(car, track, others, speedFactor, true);
+  // 目标低通 + 指数趋近：目标台阶经 2.2/s 低通，offset 以 1.6/s 指数逼近
+  // （速度∝距离连续衰减——限幅器 bang-bang 翻转会造成 22/s² 横向加速度尖峰）
+  if (car._offTgt === undefined) car._offTgt = car.offset;
+  car._offTgt += clamp(offsetTarget - car._offTgt, -2.2 * dt, 2.2 * dt);
   const acc = ACCEL * car.def.accMul;
   const brk = BRAKE;
   if (car.speed < vTarget) car.speed = Math.min(vTarget, car.speed + acc * dt);
   else car.speed = Math.max(vTarget, car.speed - brk * 0.8 * dt);
-  car.offset += clamp(offsetTarget - car.offset, -1.1 * dt, 1.1 * dt);
+  car.offset += (car._offTgt - car.offset) * Math.min(1, 1.6 * dt);
   car.z += car.speed * dt;
 }
 
@@ -1641,7 +1655,9 @@ class Renderer3D {
       let dzR = (ai.z % track.length) - p.position;
       if (dzR > track.length / 2) dzR -= track.length;
       if (dzR < -track.length / 2) dzR += track.length;
-      const near = Math.abs(dzR) < 5500;
+      // 远距 LOD 迟滞：near→far 超过 6200 才切，far→near 需回到 5200 内
+      // （无迟滞时距离在阈值附近抖动 → 3D/billboard 来回闪切）
+      const near = m.visible ? Math.abs(dzR) < 6200 : Math.abs(dzR) < 5200;
       m.visible = near;
       this.carShadows[i].visible = near;
       const far = this.carFarSprites && this.carFarSprites[i];
