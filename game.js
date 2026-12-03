@@ -762,7 +762,6 @@ function buildSceneryGeos() {
  * 原型：长 4.534 / 宽 2.257 / 高 1.236（米），Y-up、车头朝 −Z、底 y=0。
  * ×460 → 长 2086 / 宽 1038：宽度正好贴齐玩家-AI 碰撞横向阈值 0.46 半路宽。
  * 加载失败（file:// 打开 / 缺文件）→ proceduralCarMesh 程序化兜底。 */
-let _carProto = null;
 const CAR_SCALE = 460;
 
 /** 顶点聚类简化：位置量化到网格焊接、丢退化三角形（法线/颜色随代表顶点保留）。
@@ -1070,24 +1069,45 @@ function renderCarViews() {
   return views;
 }
 
-/** 素材就绪入口：Ferrari GLB（失败→程序化兜底）+ 3D 快照。*/
+/** 素材就绪入口：车 LOD 数据文件（assets/models/car-lod.js，<script> 同步
+ * 加载——file:// 直开也兼容，无 fetch/CORS/DRACO）→ 失败走程序化兜底。*/
 async function loadAssets() {
   try {
-    const loader = new THREE.GLTFLoader();
-    const draco = new THREE.DRACOLoader();
-    draco.setDecoderPath('lib/draco/');
-    loader.setDRACOLoader(draco);
-    const gltf = await loader.loadAsync('assets/models/ferrari.glb');
-    _carProto = gltf.scene;
-    _carLOD = bakeCarLOD(_carProto);   // 游戏 LOD：砍内饰 + 聚类简化 + 合并
-    const tri = g => g.index ? g.index.count / 3 : g.attributes.position.count / 3;
+    const D = window.__CAR_LOD_DATA;
+    if (!D || !D.paint) throw new Error('LOD 数据缺失');
+    const dec = b64 => {
+      const bin = atob(b64), u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      return u8.buffer;
+    };
+    const geo = d => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(dec(d.p)), 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(dec(d.n)), 3));
+      if (d.c) g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(dec(d.c)), 3));
+      g.setIndex(new THREE.BufferAttribute(new Uint32Array(dec(d.i)), 1));
+      if (d.center) g.userData.center = new THREE.Vector3(d.center[0], d.center[1], d.center[2]);
+      g.userData.keep = true;   // 跨场次缓存，disposeScene 跳过
+      return g;
+    };
+    _carLOD = {
+      paintGeo: geo(D.paint),
+      miscGeo: geo(D.misc),
+      wheelGeos: D.wheels.map(geo),
+      miscMat: (() => {
+        const m = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.78, roughness: 0.38 });
+        m.userData.keep = true;
+        return m;
+      })(),
+    };
+    const tri = g => g.index.count / 3;
     window.__carLODStats = {
       paint: tri(_carLOD.paintGeo), misc: tri(_carLOD.miscGeo),
       wheels: _carLOD.wheelGeos.map(tri),
       total: tri(_carLOD.paintGeo) + tri(_carLOD.miscGeo) + _carLOD.wheelGeos.reduce((s, w) => s + tri(w), 0),
     };
-    window.__carProtoLoaded = true;   // E2E 可查：确认 GLB 路径生效（非程序化兜底）
-  } catch (e) { _carProto = null; _carLOD = null; window.__carProtoLoaded = false; }   // file:// 打开或文件缺失 → 程序化兜底
+    window.__carProtoLoaded = true;   // E2E 可查：LOD 数据路径生效（非程序化兜底）
+  } catch (e) { _carLOD = null; window.__carProtoLoaded = false; }   // 数据文件缺失/损坏 → 程序化兜底
   return { carViews: renderCarViews() };
 }
 
