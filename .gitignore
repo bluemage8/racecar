@@ -18,3 +18,7 @@ assets/raw_scenery/
 # 系统杂项
 .DS_Store
 Thumbs.db
+
+# 单机打包产物（正式包入库，其余 zip 仍忽略）
+*.zip
+!racecar-standalone.zip
