@@ -5,16 +5,22 @@ Ferrari 458 官方车模 + 程序化装饰/驾驶舱，GitHub Pages 可直接托
 
 ## 运行
 
+▶ **在线直接玩**：<https://bluemage8.github.io/racecar/> （GitHub Pages，无需安装）
+
+本地运行：
+
 ```
 python -m http.server 8765     # 仓库根目录 → http://localhost:8765
 ```
+
+**离线单机包**：[`racecar-standalone.zip`](racecar-standalone.zip)（2.26 MB，6 文件）——解压后双击 `index.html` 即玩。
 
 任何静态服务器都行（nginx / `npx serve` / VS Code Live Server）。
 直接双击 `index.html` 也能玩：file:// 下 3D 车模自动回退程序化拼装版，排行榜走 localStorage。
 
 ## 部署
 
-- **GitHub Pages**：https://bluemage8.github.io/racecar/ （master 分支根目录即站点）
+- **GitHub Pages**：<https://bluemage8.github.io/racecar/> （master 分支根目录即站点）
 - 任意静态托管：上传 `index.html` + `style.css` + `game.js` + `lib/` + `assets/` 即可
 - Docker：`docker build -t racecar . && docker run -d -p 8080:80 racecar`（nginx:alpine）
 - 排行榜：浏览器 localStorage 按赛道分别记录（静态站无共享后端，各设备独立）
